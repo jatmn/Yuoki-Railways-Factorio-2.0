@@ -606,7 +606,7 @@ data:extend({
 			{ type = "fluid", name = "petroleum-gas", amount = 160 },
 		},
 		results = {
-			{ type = "item", name = "yir_fuel_fluid_u3", amount = 100 },
+			{ type = "item", name = "yir_fuel_fluid_u2", amount = 100 },
 		},
 		order = "j",
 	},
@@ -634,9 +634,37 @@ data:extend({
 			{ type = "fluid", name = "heavy-oil", amount = 160 },
 		},
 		results = {
-			{ type = "item", name = "yir_fuel_fluid_u1", amount = 100 },
+			{ type = "item", name = "yir_fuel_fluid_u2", amount = 100 },
 		},
 		order = "i",
+	},
+	{
+		type = "recipe",
+		name = "yir_fuel_oil_unit",
+		categories = { "yir_fuel" },
+		enabled = false,
+		energy_required = 2,
+		ingredients = {
+			{ type = "fluid", name = "heavy-oil", amount = 160 },
+		},
+		results = {
+			{ type = "item", name = "yir_fuel_fluid_u1", amount = 100 },
+		},
+		order = "i-a",
+	},
+	{
+		type = "recipe",
+		name = "yir_fuel_gas_unit",
+		categories = { "yir_fuel" },
+		enabled = false,
+		energy_required = 2,
+		ingredients = {
+			{ type = "fluid", name = "petroleum-gas", amount = 160 },
+		},
+		results = {
+			{ type = "item", name = "yir_fuel_fluid_u3", amount = 100 },
+		},
+		order = "j-a",
 	},
 	{
 		type = "recipe",
