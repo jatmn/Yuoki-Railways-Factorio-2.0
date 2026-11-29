@@ -638,6 +638,7 @@ data:extend({
 		},
 		order = "i",
 	},
+	-- Keep the optional fuels within the 100 MJ yield of the original recipes for 160 fluid.
 	{
 		type = "recipe",
 		name = "yir_fuel_oil_unit",
@@ -648,7 +649,7 @@ data:extend({
 			{ type = "fluid", name = "heavy-oil", amount = 160 },
 		},
 		results = {
-			{ type = "item", name = "yir_fuel_fluid_u1", amount = 100 },
+			{ type = "item", name = "yir_fuel_fluid_u1", amount = 33 },
 		},
 		order = "i-a",
 	},
@@ -662,7 +663,7 @@ data:extend({
 			{ type = "fluid", name = "petroleum-gas", amount = 160 },
 		},
 		results = {
-			{ type = "item", name = "yir_fuel_fluid_u3", amount = 100 },
+			{ type = "item", name = "yir_fuel_fluid_u3", amount = 50 },
 		},
 		order = "j-a",
 	},
