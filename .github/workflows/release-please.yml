@@ -128,18 +128,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
         run: |
-          sha=$(gh pr list --base master --head "$RELEASE_BRANCH" --label 'autorelease: pending' \
-            --state open --json headRefOid,isCrossRepository \
-            --jq '.[] | select(.isCrossRepository == false) | .headRefOid')
-          if [[ -z "$sha" ]]; then
+          proposal=$(gh pr list --base master --head "$RELEASE_BRANCH" --state open \
+            --json number,headRefOid,isCrossRepository,labels \
+            --jq '.[] | select(.isCrossRepository == false and any(.labels[]; .name == "autorelease: pending"))
+              | [.number, .headRefOid] | @tsv')
+          if [[ -z "$proposal" ]]; then
             exit 0
           fi
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$proposal" != *$'\n'* ]]
+          read -r number sha <<< "$proposal"
+          [[ "$number" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]]
           gh api "repos/$GH_REPO/contents/info.json?ref=$sha" --jq '.content' |
             base64 --decode > "$RUNNER_TEMP/proposal-info.json"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          printf 'number=%s\nsha=%s\n' "$number" "$sha" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: date-source
         if: steps.proposal.outputs.sha != ''
         with:
           ref: master
@@ -153,15 +157,27 @@ jobs:
             "$RUNNER_TEMP/proposal-info.json" release-date-source/changelog.txt \
             > "$RUNNER_TEMP/dated-info.json"
 
-      - name: Commit the authored date to the release proposal
+      - name: Synchronize the release proposal
         if: steps.proposal.outputs.sha != ''
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          PROPOSAL_NUMBER: ${{ steps.proposal.outputs.number }}
           PROPOSAL_SHA: ${{ steps.proposal.outputs.sha }}
+          SOURCE_SHA: ${{ steps.date-source.outputs.commit }}
         run: |
           metadata="$RUNNER_TEMP/dated-info.json"
           if [[ ! -s "$metadata" ]]; then
+            exit 0
+          fi
+          if cmp -s "$metadata" "$RUNNER_TEMP/proposal-info.json"; then
+            # Refresh proposal CI after a base-only changelog correction.
+            behind=$(gh api "repos/$GH_REPO/compare/$PROPOSAL_SHA...$SOURCE_SHA" --jq '.ahead_by')
+            [[ "$behind" =~ ^[0-9]+$ ]]
+            if (( behind > 0 )); then
+              gh api --method PUT "repos/$GH_REPO/pulls/$PROPOSAL_NUMBER/update-branch" \
+                -f "expected_head_sha=$PROPOSAL_SHA"
+            fi
             exit 0
           fi
           jq -n --arg repo "$GH_REPO" --arg branch "$RELEASE_BRANCH" --arg sha "$PROPOSAL_SHA" \

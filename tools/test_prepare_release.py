@@ -109,7 +109,7 @@ class ReleaseTests(unittest.TestCase):
         updated = sync()
         self.assertEqual(json.loads(updated.stdout), {**previous_info, 'date': '2026-09-04'})
         metadata.write_text(updated.stdout)
-        self.assertEqual(sync().stdout, '')
+        self.assertEqual(sync().stdout, updated.stdout)
         result = self.prepare()
         self.assertEqual(result.returncode, 0, result.stderr)
         with zipfile.ZipFile(self.output / 'yi_railway_1.3.1.zip') as archive:
@@ -257,31 +257,43 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}',
                           self.workflow_step(name).split('        run:', 1)[0])
 
-    def test_workflow_writes_only_proposal_metadata_at_expected_head(self):
+    def test_workflow_synchronizes_the_pending_proposal_at_expected_head(self):
         read = textwrap.dedent(self.workflow_step('Read the open release proposal')
                                .split('        run: |\n', 1)[1].split('\n\n', 1)[0])
-        write = textwrap.dedent(self.workflow_step('Commit the authored date to the release proposal')
+        write = textwrap.dedent(self.workflow_step('Synchronize the release proposal')
                                 .split('        run: |\n', 1)[1])
         sha = '7' * 40
+        source_sha = '8' * 40
         branch = 'release-please--branches--master'
         cli = self.workspace / 'gh'
         cli.write_text(f'#!{sys.executable}\n' + textwrap.dedent('''\
-            import base64, json, os, pathlib, sys
+            import base64, json, os, pathlib, subprocess, sys
             args = sys.argv[1:]
+            work = pathlib.Path(os.environ['RUNNER_TEMP'])
             if args[:2] == ['pr', 'list']:
-                assert args[2:] == [
+                assert args[2:-1] == [
                     '--base', 'master', '--head', os.environ['RELEASE_BRANCH'],
-                    '--label', 'autorelease: pending', '--state', 'open',
-                    '--json', 'headRefOid,isCrossRepository',
-                    '--jq', '.[] | select(.isCrossRepository == false) | .headRefOid',
+                    '--state', 'open', '--json', 'number,headRefOid,isCrossRepository,labels',
+                    '--jq',
                 ], args
-                print(os.environ['FIXTURE_HEAD'])
+                subprocess.run(['jq', '-r', args[-1]], input=os.environ['FIXTURE_PRS'],
+                               text=True, check=True)
             elif args[:2] == ['api', 'graphql']:
                 assert args[2:] == ['--input', '-'], args
-                pathlib.Path(os.environ['RUNNER_TEMP'], 'mutation.json').write_text(sys.stdin.read())
+                (work / 'mutation.json').write_text(sys.stdin.read())
                 sys.exit(int(os.environ.get('FIXTURE_WRITE_EXIT', '0')))
+            elif args[:3] == ['api', '--method', 'PUT']:
+                assert args[3:] == ['repos/fixture/fixture/pulls/8/update-branch', '-f',
+                                    f"expected_head_sha={os.environ['PROPOSAL_SHA']}"], args
+                (work / 'refresh').touch()
+                sys.exit(int(os.environ.get('FIXTURE_WRITE_EXIT', '0')))
+            elif 'compare/' in args[1]:
+                head, base = os.environ['PROPOSAL_SHA'], os.environ['SOURCE_SHA']
+                assert args == ['api', f'repos/fixture/fixture/compare/{head}...{base}',
+                                '--jq', '.ahead_by'], args
+                print(os.environ['FIXTURE_BEHIND'])
             else:
-                assert args == ['api', f"repos/fixture/fixture/contents/info.json?ref={os.environ['FIXTURE_HEAD']}",
+                assert args == ['api', f"repos/fixture/fixture/contents/info.json?ref={os.environ['PROPOSAL_SHA']}",
                                 '--jq', '.content'], args
                 print(base64.b64encode(b'{"version":"1.3.1"}').decode())
             '''))
@@ -289,19 +301,40 @@ class ReleaseTests(unittest.TestCase):
         output = self.workspace / 'outputs'
         env = {**os.environ, 'PATH': str(self.workspace) + os.pathsep + os.environ['PATH'],
                'GH_REPO': 'fixture/fixture', 'RELEASE_BRANCH': branch, 'PROPOSAL_SHA': sha,
+               'PROPOSAL_NUMBER': '8', 'SOURCE_SHA': source_sha,
                'RUNNER_TEMP': str(self.workspace), 'GITHUB_OUTPUT': str(output)}
         run = ['bash', '-e', '-o', 'pipefail', '-c']
-        subprocess.run([*run, read], env={**env, 'FIXTURE_HEAD': ''}, check=True)
+        pending = {'number': 8, 'headRefOid': sha, 'isCrossRepository': False,
+                   'labels': [{'name': 'autorelease: pending'}]}
+        unrelated = [
+            {**pending, 'number': 9, 'isCrossRepository': True},
+            {**pending, 'number': 10, 'labels': [{'name': 'autorelease: tagged'}]},
+        ]
+        subprocess.run([*run, read], env={**env, 'FIXTURE_PRS': json.dumps(unrelated)}, check=True)
         self.assertFalse(output.exists())
-        subprocess.run([*run, read], env={**env, 'FIXTURE_HEAD': sha}, check=True)
-        self.assertEqual(output.read_text(), f'sha={sha}\n')
-        self.assertEqual((self.workspace / 'proposal-info.json').read_text(), '{"version":"1.3.1"}')
+        subprocess.run([*run, read], env={**env, 'FIXTURE_PRS': json.dumps([*unrelated, pending])},
+                       check=True)
+        self.assertEqual(output.read_text(), f'number=8\nsha={sha}\n')
+        original_info = self.workspace / 'proposal-info.json'
+        self.assertEqual(original_info.read_text(), '{"version":"1.3.1"}')
 
         subprocess.run([*run, write], env=env, check=True)
         mutation = self.workspace / 'mutation.json'
+        refresh = self.workspace / 'refresh'
         self.assertFalse(mutation.exists())
+        self.assertFalse(refresh.exists())
+        updated_info = self.workspace / 'dated-info.json'
+        updated_info.write_bytes(original_info.read_bytes())
+        subprocess.run([*run, write], env={**env, 'FIXTURE_BEHIND': '0'}, check=True)
+        self.assertFalse(refresh.exists())
+        subprocess.run([*run, write], env={**env, 'FIXTURE_BEHIND': '1'}, check=True)
+        self.assertTrue(refresh.exists())
+        self.assertFalse(mutation.exists())
+        failed_refresh = subprocess.run([*run, write], env={**env, 'FIXTURE_BEHIND': '1',
+                                                            'FIXTURE_WRITE_EXIT': '1'})
+        self.assertEqual(failed_refresh.returncode, 1)
         dated_info = '{"version":"1.3.1","date":"2026-09-04"}'
-        (self.workspace / 'dated-info.json').write_text(dated_info)
+        updated_info.write_text(dated_info)
         subprocess.run([*run, write], env=env, check=True)
         payload = json.loads(mutation.read_text())['variables']['input']
         self.assertEqual(payload['branch'],
