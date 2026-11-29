@@ -31,6 +31,7 @@ jobs:
     timeout-minutes: 15
     env:
       GH_REPO: ${{ github.repository }}
+      RELEASE_BRANCH: release-please--branches--master
     steps:
       - name: Require unfinished publication to be resumed first
         if: inputs.retry_tag == ''
@@ -118,3 +119,60 @@ jobs:
           config-file: .github/release-please-config.json
           manifest-file: .github/.release-please-manifest.json
           skip-github-release: true
+
+      # A changelog-only edit can leave the Release Please PR body unchanged.
+      # Look up the open proposal even when the action outputs no new PR.
+      - name: Read the open release proposal
+        id: proposal
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+        run: |
+          sha=$(gh pr list --base master --head "$RELEASE_BRANCH" --label 'autorelease: pending' \
+            --state open --json headRefOid,isCrossRepository \
+            --jq '.[] | select(.isCrossRepository == false) | .headRefOid')
+          if [[ -z "$sha" ]]; then
+            exit 0
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GH_REPO/contents/info.json?ref=$sha" --jq '.content' |
+            base64 --decode > "$RUNNER_TEMP/proposal-info.json"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.proposal.outputs.sha != ''
+        with:
+          ref: master
+          path: release-date-source
+          persist-credentials: false
+
+      - name: Prepare the authored release date
+        if: steps.proposal.outputs.sha != ''
+        run: |
+          python3 release-date-source/tools/sync_release_date.py \
+            "$RUNNER_TEMP/proposal-info.json" release-date-source/changelog.txt \
+            > "$RUNNER_TEMP/dated-info.json"
+
+      - name: Commit the authored date to the release proposal
+        if: steps.proposal.outputs.sha != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          PROPOSAL_SHA: ${{ steps.proposal.outputs.sha }}
+        run: |
+          metadata="$RUNNER_TEMP/dated-info.json"
+          if [[ ! -s "$metadata" ]]; then
+            exit 0
+          fi
+          jq -n --arg repo "$GH_REPO" --arg branch "$RELEASE_BRANCH" --arg sha "$PROPOSAL_SHA" \
+            --arg contents "$(base64 -w 0 "$metadata")" '{
+              query: "mutation($input: CreateCommitOnBranchInput!) {
+                createCommitOnBranch(input: $input) { commit { oid } }
+              }",
+              variables: { input: {
+                branch: { repositoryNameWithOwner: $repo, branchName: $branch },
+                expectedHeadOid: $sha,
+                message: { headline: "chore: sync mod date from changelog" },
+                fileChanges: { additions: [{ path: "info.json", contents: $contents }] }
+              } }
+            }' | gh api graphql --input -

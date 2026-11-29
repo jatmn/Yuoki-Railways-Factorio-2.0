@@ -33,9 +33,10 @@ author-written section of `changelog.txt`.
 1. Merge normal PRs using Conventional Commit titles (`fix:`, `feat:`, etc.).
    Authors add entries to the current unreleased section of `changelog.txt`.
 2. Inspect the draft release PR, including the proposed version. For subsequent
-   releases, create/update the newest changelog section to match that version
-   and keep the release date current. The historic `info.json.date` field is
-   descriptive metadata; Factorio does not require it for loading.
+   releases, update the newest changelog section on `master` to match that
+   version and add its `Date: D.M.YYYY` line. The release workflow copies that
+   date to `info.json.date` in the proposal as `YYYY-MM-DD`. Release
+   preparation checks that the dates agree before building the ZIP.
 3. Mark the release PR ready, review checks and merge when ready to publish.
    Keep Release Please's branch, title/body structure and autorelease labels.
 4. The workflow creates an unpublished GitHub draft, checks out the exact
