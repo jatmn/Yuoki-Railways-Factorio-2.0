@@ -1,3 +1,4 @@
+functions = require("lib.functions")
 local trivial_smoke = require("__base__.prototypes.entity.smoke-animations").trivial_smoke
 
 data:extend({

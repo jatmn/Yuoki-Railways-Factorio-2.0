@@ -1,4 +1,4 @@
-local standard_wagon_wheels = require("prototypes._loader")
+functions = require("lib.functions")
 
 data:extend({
 	{
