@@ -372,6 +372,14 @@ data:extend({
 				type = "unlock-recipe",
 				recipe = "yir_fuel_fluid_u3",
 			},
+			{
+				type = "unlock-recipe",
+				recipe = "yir_fuel_oil_unit",
+			},
+			{
+				type = "unlock-recipe",
+				recipe = "yir_fuel_gas_unit",
+			},
 
 			{
 				type = "unlock-recipe",
