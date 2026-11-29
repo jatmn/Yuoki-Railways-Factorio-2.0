@@ -1,4 +1,11 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.4.1
+Date: 29.11.2026
+  Bugfixes:
+    - Reduced Industrial Coks to 16 MJ to match the energy in its four coal ingredients.
+    - Fixed the heavy-oil and petroleum-gas recipes to produce Fuel Oil Units and Fuel Gas Units respectively.
+    - Kept the rolling stock cleanup variables private to avoid collisions with other mods.
+---------------------------------------------------------------------------------------------------
 Version: 1.4.0
 Date: 4.11.2026
   Changes:

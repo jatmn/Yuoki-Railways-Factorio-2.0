@@ -1,6 +1,6 @@
 --entity_name = recipe name
 
-entities = {
+local entities = {
 	y_wagon_coal = "y_wagon_coal",
 	y_wagon_stone = "y_wagon_stone",
 	y_wagon_iron = "y_wagon_iron",
@@ -88,7 +88,7 @@ if settings.startup["yir_disable_content"].value == true then
 		data.raw["cargo-wagon"][entity] = nil
 
 		for _, tech in pairs(data.raw["technology"]) do
-			relevant = false
+			local relevant = false
 			if tech.effects ~= nil then
 				for i = #tech.effects, 1, -1 do
 					-- Factorio 2.1's recycler mod unlocks each "-recycling" recipe through the recycling technology.

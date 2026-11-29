@@ -606,7 +606,7 @@ data:extend({
 			{ type = "fluid", name = "petroleum-gas", amount = 160 },
 		},
 		results = {
-			{ type = "item", name = "yir_fuel_fluid_u2", amount = 100 },
+			{ type = "item", name = "yir_fuel_fluid_u3", amount = 100 },
 		},
 		order = "j",
 	},
@@ -634,7 +634,7 @@ data:extend({
 			{ type = "fluid", name = "heavy-oil", amount = 160 },
 		},
 		results = {
-			{ type = "item", name = "yir_fuel_fluid_u2", amount = 100 },
+			{ type = "item", name = "yir_fuel_fluid_u1", amount = 100 },
 		},
 		order = "i",
 	},
