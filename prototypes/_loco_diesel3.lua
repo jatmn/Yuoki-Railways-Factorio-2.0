@@ -1,4 +1,4 @@
-functions = require("lib.functions")
+local functions = require("lib.functions")
 
 data:extend({
 	{

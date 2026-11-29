@@ -1,5 +1,3 @@
-functions = require("lib.functions")
-
 data:extend({
 	{
 		type = "locomotive",

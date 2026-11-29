@@ -7,7 +7,6 @@ require("prototypes.fuel_categorys")
 require("prototypes.groups") -- manual group file -> should transfered soon
 
 -- entitys
-require("prototypes._loader")
 require("prototypes._efabriken")
 require("prototypes._wagon_small")
 require("prototypes._wagon_big")
