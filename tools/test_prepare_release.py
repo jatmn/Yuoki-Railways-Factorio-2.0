@@ -286,8 +286,6 @@ class ReleaseTests(unittest.TestCase):
         ancestor = subprocess.run(['git', 'merge-base', '--is-ancestor', master, stale], cwd=self.root)
         self.assertNotEqual(ancestor.returncode, 0)
 
-        head_file = self.workspace / 'head'
-        head_file.write_text(stale + '\n')
         calls = self.workspace / 'update-branch'
         runner = self.workspace / 'runner'
         runner.mkdir()
@@ -295,15 +293,20 @@ class ReleaseTests(unittest.TestCase):
         cli.write_text(textwrap.dedent(f'''\
             #!{sys.executable}
             import json, os, subprocess, sys
-            from pathlib import Path
             repo = os.environ['REPO']
             branch = os.environ['RELEASE_BRANCH']
             args = sys.argv[1:]
+            def remote_head():
+                line = subprocess.check_output(
+                    ['git', 'ls-remote', 'origin', f'refs/heads/{{branch}}'], cwd=repo, text=True)
+                return line.split()[0]
+            if args[:2] == ['auth', 'git-credential']:
+                sys.exit(0)
             if args[:2] == ['pr', 'list']:
                 assert args[2:8] == ['--base', 'master', '--head', branch, '--state', 'open']
                 print('8')
             elif args == ['api', f'repos/{{os.environ["GH_REPO"]}}/pulls/8']:
-                sha = Path(os.environ['HEAD_FILE']).read_text().strip()
+                sha = remote_head()
                 print(json.dumps({{
                     'state': 'open',
                     'base': {{'repo': {{'full_name': os.environ['GH_REPO']}}, 'ref': 'master'}},
@@ -311,13 +314,17 @@ class ReleaseTests(unittest.TestCase):
                     'labels': [{{'name': 'autorelease: pending'}}],
                 }}))
             elif args[:4] == ['api', '--method', 'PUT', f'repos/{{os.environ["GH_REPO"]}}/pulls/8/update-branch']:
-                assert args[4:] == ['-f', f'expected_head_sha={{Path(os.environ["HEAD_FILE"]).read_text().strip()}}']
-                Path(os.environ['CALLS']).write_text(args[-1])
-                subprocess.check_call(['git', 'switch', '-q', branch], cwd=repo)
-                subprocess.check_call(['git', 'merge', '-q', '-m', 'merge master into proposal', 'origin/master'], cwd=repo)
+                assert args[4:] == ['-f', f'expected_head_sha={{remote_head()}}']
+                open(os.environ['CALLS'], 'a').write(args[-1] + '\\n')
+                subprocess.check_call(['git', 'fetch', '-q', 'origin', branch], cwd=repo)
+                subprocess.check_call(['git', 'switch', '-q', '--detach', 'FETCH_HEAD'], cwd=repo)
+                merged = subprocess.run(
+                    ['git', 'merge', '-q', '-m', 'merge master into proposal', 'origin/master'], cwd=repo)
+                if merged.returncode != 0:
+                    subprocess.check_call(['git', 'merge', '--abort'], cwd=repo)
+                    subprocess.check_call(['git', 'switch', '-q', 'master'], cwd=repo)
+                    sys.exit(1)
                 subprocess.check_call(['git', 'push', '-q', 'origin', f'HEAD:refs/heads/{{branch}}'], cwd=repo)
-                Path(os.environ['HEAD_FILE']).write_text(
-                    subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True))
                 subprocess.check_call(['git', 'switch', '-q', 'master'], cwd=repo)
             else:
                 sys.exit('Unexpected GitHub request: ' + repr(args))
@@ -328,7 +335,7 @@ class ReleaseTests(unittest.TestCase):
             'RELEASE_BRANCH': branch, 'RUNNER_TEMP': str(runner),
             'GITHUB_OUTPUT': str(runner / 'outputs'), 'GH_REPO': 'fixture/fixture',
             'GITHUB_SHA': master, 'PROPOSAL_NUMBER': '', 'REPO': str(self.root),
-            'HEAD_FILE': str(head_file), 'CALLS': str(calls),
+            'CALLS': str(calls),
         }
         script = textwrap.dedent(self.workflow_step(
             'Finalize player notes on the verified release branch').split('        run: |\n', 1)[1])
@@ -337,7 +344,7 @@ class ReleaseTests(unittest.TestCase):
             env=env, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls.read_text(), f'expected_head_sha={stale}')
+        self.assertEqual(calls.read_text().splitlines(), [f'expected_head_sha={stale}'])
         release = runner / 'release-pr'
         final = (release / 'changelog.txt').read_text()
         self.assertIn('Version: 1.3.2\nDate: ', final)
@@ -348,9 +355,37 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(stamped['version'], '1.3.2')
         self.assertRegex(stamped['date'], r'^\d{4}-\d{2}-\d{2}$')
         self.assertIn(f'Date: {stamped["date"]}\n', final)
-        updated = head_file.read_text().strip()
+        updated = self.git('ls-remote', 'origin', f'refs/heads/{branch}').decode().split()[0]
         self.assertNotEqual(updated, stale)
         self.assertEqual((runner / 'outputs').read_text(), f'head={updated}\n')
+        finalized = subprocess.check_output(['git', '-C', str(release), 'rev-parse', 'HEAD'], text=True).strip()
+        self.git('worktree', 'remove', '--force', str(release))
+        self.git('push', '-q', 'origin', f'{finalized}:refs/heads/{branch}')
+        fragment.write_text('  Bugfixes:\n    - Kept the delivered cargo.\n')
+        self.git('add', 'changelog/unreleased/keep-cargo.txt')
+        self.git('commit', '-qm', 'docs: correct the cargo note')
+        self.git('push', '-q', 'origin', 'master')
+        corrected = self.git('rev-parse', 'HEAD').decode().strip()
+        env['GITHUB_SHA'] = corrected
+        (runner / 'outputs').write_text('')
+        calls.write_text('')
+        result = subprocess.run(
+            ['bash', '-e', '-o', 'pipefail', '-c', script], cwd=self.root,
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'expected_head_sha={finalized}', calls.read_text().splitlines())
+        corrected_notes = (release / 'changelog.txt').read_text()
+        self.assertIn('    - Kept the delivered cargo.\n', corrected_notes)
+        self.assertNotIn('    - Kept the cargo.\n', corrected_notes)
+        self.assertIn('Date: 30. 10. 2026\n', corrected_notes)
+        refreshed = (runner / 'outputs').read_text().removeprefix('head=').strip()
+        self.assertEqual(subprocess.run(
+            ['git', 'merge-base', '--is-ancestor', corrected, refreshed], cwd=self.root,
+        ).returncode, 0)
+        self.assertEqual(subprocess.run(
+            ['git', 'merge-base', '--is-ancestor', finalized, refreshed], cwd=self.root,
+        ).returncode, 0)
         self.git('worktree', 'remove', '--force', str(release))
 
     def test_publication_rechecks_remote_state_before_each_write(self):
