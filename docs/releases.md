@@ -142,11 +142,15 @@ during recovery.
    replace the file with `{}`. If 1.4.0 was published and 1.4.1 failed, replace
    it with `{".": "1.4.0"}`. Determine that previous version from the published
    GitHub release and its tag, not from the advanced manifest or `info.json`.
-   Leave `info.json`, `.github/version.txt` and the changelog at the failed
-   version for now so the next proposal can carry forward its consumed player
-   notes. Put any further player-facing correction in
-   `changelog/unreleased/<short-name>.txt` rather than hand-editing
-   `changelog.txt`. Step 5 reconciles the new proposal.
+   Restore `info.json`'s version, `.github/version.txt`, and `changelog.txt`
+   to that same published release. The finalizer treats the newest changelog
+   section on `master` as already published and rejects a proposal that is not
+   newer, so leaving the abandoned version in those files strands its notes.
+   Copy that abandoned section's bullets into
+   `changelog/unreleased/<short-name>.txt` and delete the abandoned section.
+   Put any further player-facing correction in another fragment. Do not
+   hand-edit `changelog.txt` after that. Step 5 assembles those fragments
+   under the replacement version.
    Use a `fix:` corrective PR title and review
    and merge the correction. Leave the failed draft in place during this step:
    the normal workflow is expected to stop at its unpublished-draft guard.
@@ -168,8 +172,8 @@ during recovery.
    original bootstrap boundary for the first release. Inspect the replacement
    PR's calculated version. For example, after published 1.4.0 and failed 1.4.1,
    a new `feat:` can make the replacement 1.5.0. The workflow assembles the
-   failed release's player notes with any new fragments under the proposed
-   version and stamps the configured-timezone day. Do not hand-edit that date.
+   fragments restored in step 3 under the proposed version and stamps the
+   configured-timezone day. Do not hand-edit that date.
    Verify that the PR's manifest, `info.json`, version file and changelog agree;
    rerun release preparation on the PR checkout.
    Recheck this agreement after further normal merges update the proposal.

@@ -190,9 +190,15 @@ class ReleaseTests(unittest.TestCase):
             self.assertLessEqual(tuple(map(int, manifest['.'].split('.'))),
                                  tuple(map(int, version.split('.'))))
         changelog = (root / 'changelog.txt').read_text()
-        self.assertTrue(changelog.startswith('-' * 99 + '\nVersion: 1.4.1\nDate: 29.11.2026\n'))
+        # 1.4.1 keeps its published date wherever a later section is inserted.
+        self.assertIn('Version: 1.4.1\nDate: 29.11.2026\n', changelog)
         self.assertIn('Date: 4.11.2026\n', changelog)
         self.assertFalse((root / 'tools/sync_release_date.py').exists())
+        metadata = json.loads((root / 'tools/release-metadata.json').read_text())
+        self.assertEqual(metadata['manifest'], '.github/.release-please-manifest.json')
+        self.assertEqual(LAYOUT['manifest'], metadata['manifest'])
+        self.assertTrue((root / metadata['manifest']).is_file())
+        self.assertFalse((root / '.github/release-please-manifest.json').exists())
 
     def test_unpublished_draft_stops_normal_workflow_before_release_please(self):
         workflow = (Path(__file__).resolve().parents[1] /
@@ -248,6 +254,104 @@ class ReleaseTests(unittest.TestCase):
                      'Push finalized player notes'):
             self.assertIn('          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}',
                           self.workflow_step(name).split('        run:', 1)[0])
+
+    def test_note_only_merge_refreshes_a_stale_proposal(self):
+        self.git('config', 'user.name', 'Release fixture')
+        self.git('config', 'user.email', 'release@example.invalid')
+        self.git('commit', '-qm', 'published')
+        self.git('branch', '-M', 'master')
+        remote = self.workspace / 'origin.git'
+        self.git('init', '-q', '--bare', str(remote))
+        self.git('remote', 'add', 'origin', str(remote))
+        self.git('push', '-q', 'origin', 'master')
+        branch = 'release-please--branches--master'
+        self.git('switch', '-q', '-c', branch)
+        info_path = self.root / 'info.json'
+        info = json.loads(info_path.read_text())
+        info['version'] = '1.3.2'
+        info_path.write_text(json.dumps(info))
+        (self.root / '.github/version.txt').write_text('1.3.2\n')
+        (self.root / '.github/.release-please-manifest.json').write_text('{".": "1.3.2"}\n')
+        self.git('commit', '-qam', 'Release Please version bump')
+        self.git('push', '-q', 'origin', branch)
+        stale = self.git('rev-parse', 'HEAD').decode().strip()
+        self.git('switch', '-q', 'master')
+        fragment = self.root / 'changelog/unreleased/keep-cargo.txt'
+        fragment.parent.mkdir(parents=True)
+        fragment.write_text('  Bugfixes:\n    - Kept the cargo.\n')
+        self.git('add', 'changelog/unreleased/keep-cargo.txt')
+        self.git('commit', '-qm', 'docs: record the cargo note')
+        self.git('push', '-q', 'origin', 'master')
+        master = self.git('rev-parse', 'HEAD').decode().strip()
+        ancestor = subprocess.run(['git', 'merge-base', '--is-ancestor', master, stale], cwd=self.root)
+        self.assertNotEqual(ancestor.returncode, 0)
+
+        head_file = self.workspace / 'head'
+        head_file.write_text(stale + '\n')
+        calls = self.workspace / 'update-branch'
+        runner = self.workspace / 'runner'
+        runner.mkdir()
+        cli = self.workspace / 'gh'
+        cli.write_text(textwrap.dedent(f'''\
+            #!{sys.executable}
+            import json, os, subprocess, sys
+            from pathlib import Path
+            repo = os.environ['REPO']
+            branch = os.environ['RELEASE_BRANCH']
+            args = sys.argv[1:]
+            if args[:2] == ['pr', 'list']:
+                assert args[2:8] == ['--base', 'master', '--head', branch, '--state', 'open']
+                print('8')
+            elif args == ['api', f'repos/{{os.environ["GH_REPO"]}}/pulls/8']:
+                sha = Path(os.environ['HEAD_FILE']).read_text().strip()
+                print(json.dumps({{
+                    'state': 'open',
+                    'base': {{'repo': {{'full_name': os.environ['GH_REPO']}}, 'ref': 'master'}},
+                    'head': {{'repo': {{'full_name': os.environ['GH_REPO']}}, 'ref': branch, 'sha': sha}},
+                    'labels': [{{'name': 'autorelease: pending'}}],
+                }}))
+            elif args[:4] == ['api', '--method', 'PUT', f'repos/{{os.environ["GH_REPO"]}}/pulls/8/update-branch']:
+                assert args[4:] == ['-f', f'expected_head_sha={{Path(os.environ["HEAD_FILE"]).read_text().strip()}}']
+                Path(os.environ['CALLS']).write_text(args[-1])
+                subprocess.check_call(['git', 'switch', '-q', branch], cwd=repo)
+                subprocess.check_call(['git', 'merge', '-q', '-m', 'merge master into proposal', 'origin/master'], cwd=repo)
+                subprocess.check_call(['git', 'push', '-q', 'origin', f'HEAD:refs/heads/{{branch}}'], cwd=repo)
+                Path(os.environ['HEAD_FILE']).write_text(
+                    subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True))
+                subprocess.check_call(['git', 'switch', '-q', 'master'], cwd=repo)
+            else:
+                sys.exit('Unexpected GitHub request: ' + repr(args))
+            '''))
+        cli.chmod(0o755)
+        env = {
+            **os.environ, 'PATH': str(self.workspace) + os.pathsep + os.environ['PATH'],
+            'RELEASE_BRANCH': branch, 'RUNNER_TEMP': str(runner),
+            'GITHUB_OUTPUT': str(runner / 'outputs'), 'GH_REPO': 'fixture/fixture',
+            'GITHUB_SHA': master, 'PROPOSAL_NUMBER': '', 'REPO': str(self.root),
+            'HEAD_FILE': str(head_file), 'CALLS': str(calls),
+        }
+        script = textwrap.dedent(self.workflow_step(
+            'Finalize player notes on the verified release branch').split('        run: |\n', 1)[1])
+        result = subprocess.run(
+            ['bash', '-e', '-o', 'pipefail', '-c', script], cwd=self.root,
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls.read_text(), f'expected_head_sha={stale}')
+        release = runner / 'release-pr'
+        final = (release / 'changelog.txt').read_text()
+        self.assertIn('Version: 1.3.2\nDate: ', final)
+        self.assertIn('    - Kept the cargo.\n', final)
+        self.assertIn('Date: 30. 10. 2026\n', final)
+        self.assertFalse((release / 'changelog/unreleased/keep-cargo.txt').exists())
+        stamped = json.loads((release / 'info.json').read_text())
+        self.assertEqual(stamped['version'], '1.3.2')
+        self.assertRegex(stamped['date'], r'^\d{4}-\d{2}-\d{2}$')
+        self.assertIn(f'Date: {stamped["date"]}\n', final)
+        updated = head_file.read_text().strip()
+        self.assertNotEqual(updated, stale)
+        self.assertEqual((runner / 'outputs').read_text(), f'head={updated}\n')
+        self.git('worktree', 'remove', '--force', str(release))
 
     def test_publication_rechecks_remote_state_before_each_write(self):
         script = textwrap.dedent(self.workflow_step(
@@ -686,6 +790,8 @@ class ReleaseDateStamp(unittest.TestCase):
         self.assertIn('Date: 2026-12-07\n', pending)
         self.assertEqual(older, 'Date: 2020-01-15\n  Info:\n    - First release.\n')
         self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-12-07')
+        self.assertTrue((self.root / '.github/.release-please-manifest.json').is_file())
+        self.assertFalse((self.root / '.github/release-please-manifest.json').exists())
 
     def test_path_config_lets_another_repo_keep_its_layout(self):
         from release_metadata import DEFAULT_CONFIG

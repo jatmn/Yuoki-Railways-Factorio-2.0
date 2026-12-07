@@ -167,6 +167,29 @@ jobs:
             fi
             sleep 5
           done
+          # A note-only merge can leave the generated PR body unchanged, so
+          # Release Please does not move this branch. Bring it up to master
+          # before reading fragments. The ancestry check still has to pass.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "$head"; then
+            gh api --method PUT "repos/$GH_REPO/pulls/$number/update-branch" \
+              -f "expected_head_sha=$head"
+            updated=""
+            for attempt in {1..12}; do
+              if head="$(release_head)" && [[ "$head" =~ ^[0-9a-f]{40}$ ]] &&
+                git fetch --no-tags origin "refs/heads/$RELEASE_BRANCH" &&
+                [ "$(git rev-parse FETCH_HEAD)" = "$head" ] &&
+                git merge-base --is-ancestor "$GITHUB_SHA" "$head"; then
+                updated=1
+                break
+              fi
+              if [ "$attempt" -eq 12 ]; then
+                echo "::error::Updated release PR #$number still does not contain $GITHUB_SHA."
+                exit 1
+              fi
+              sleep 5
+            done
+            [ -n "$updated" ]
+          fi
           git merge-base --is-ancestor "$GITHUB_SHA" "$head"
           # Execute only the same tooling as master. A prior finalization may have
           # removed fragments, but the release branch may never change their contents.
