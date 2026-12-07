@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Check release versions, build the installable ZIP and extract authored notes."""
+"""Check release versions, build the installable ZIP and extract authored notes.
+
+Player notes and the release date are written by tools/release_metadata.py
+before this command runs. The ZIP and GitHub notes use those committed files.
+"""
 import argparse
-from datetime import date
 import json
 from pathlib import Path
 import re
 
 from package import ROOT, pack, release_source
+from release_metadata import fragment_files, notes_dir, require_stable_dates
 from validate_package import validate
 
 
@@ -25,19 +29,6 @@ def changelog_section(changelog, version):
     return section
 
 
-def changelog_date(section):
-    headers = [line for line in section.splitlines() if line.startswith('Date:')]
-    match = re.fullmatch(r'Date:\s*([0-9]{1,2})\s*\.\s*([0-9]{1,2})\s*\.\s*([0-9]{4})\s*',
-                         headers[0]) if len(headers) == 1 else None
-    if not match:
-        raise ValueError('Newest changelog section must have one Date in D.M.YYYY format')
-    day, month, year = map(int, match.groups())
-    try:
-        return date(year, month, day).isoformat()
-    except ValueError as error:
-        raise ValueError('Newest changelog section must have a valid calendar date') from error
-
-
 def prepare(tag, output):
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
         raise ValueError('Release tag must be vMAJOR.MINOR.PATCH')
@@ -52,9 +43,13 @@ def prepare(tag, output):
     if info['factorio_version'] != '2.1':
         raise ValueError('This release workflow targets Factorio 2.1')
 
-    section = changelog_section(release_source('changelog.txt').read_text(), version)
-    if info.get('date') != changelog_date(section):
-        raise ValueError('info.json date must match the newest changelog section')
+    changelog = release_source('changelog.txt').read_text()
+    section = changelog_section(changelog, version)
+    # Only the newest section must carry a real YYYY-MM-DD that matches info.json.
+    # Older D.M.YYYY history is left as published.
+    require_stable_dates(info, changelog)
+    if fragment_files(notes_dir(ROOT)):
+        raise ValueError('Finalize and remove player changelog fragments before building a release')
     # Preserve historical sections and the authors' wording. GitHub uses a text
     # block because Factorio indentation has a different meaning in Markdown.
     fence = '`' * max(3, max((len(m[0]) + 1 for m in re.finditer(r'`+', section)), default=3))

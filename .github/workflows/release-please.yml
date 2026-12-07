@@ -113,6 +113,7 @@ jobs:
 
       # Run after publication so the next PR sees the newly published version.
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+        id: propose
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           target-branch: master
@@ -120,75 +121,91 @@ jobs:
           manifest-file: .github/.release-please-manifest.json
           skip-github-release: true
 
-      # A changelog-only edit can leave the Release Please PR body unchanged.
-      # Look up the open proposal even when the action outputs no new PR.
-      - name: Read the open release proposal
-        id: proposal
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
-        run: |
-          proposal=$(gh pr list --base master --head "$RELEASE_BRANCH" --state open \
-            --json number,headRefOid,isCrossRepository,labels \
-            --jq '.[] | select(.isCrossRepository == false and any(.labels[]; .name == "autorelease: pending"))
-              | [.number, .headRefOid] | @tsv')
-          if [[ -z "$proposal" ]]; then
-            exit 0
-          fi
-          [[ "$proposal" != *$'\n'* ]]
-          read -r number sha <<< "$proposal"
-          [[ "$number" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/$GH_REPO/contents/info.json?ref=$sha" --jq '.content' |
-            base64 --decode > "$RUNNER_TEMP/proposal-info.json"
-          printf 'number=%s\nsha=%s\n' "$number" "$sha" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        id: date-source
-        if: steps.proposal.outputs.sha != ''
+      - name: Checkout master for player notes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: master
-          path: release-date-source
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Prepare the authored release date
-        if: steps.proposal.outputs.sha != ''
-        run: |
-          python3 release-date-source/tools/sync_release_date.py \
-            "$RUNNER_TEMP/proposal-info.json" release-date-source/changelog.txt \
-            > "$RUNNER_TEMP/dated-info.json"
-
-      - name: Synchronize the release proposal
-        if: steps.proposal.outputs.sha != ''
+      - name: Finalize player notes on the verified release branch
+        id: finalize
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
-          PROPOSAL_NUMBER: ${{ steps.proposal.outputs.number }}
-          PROPOSAL_SHA: ${{ steps.proposal.outputs.sha }}
-          SOURCE_SHA: ${{ steps.date-source.outputs.commit }}
+          PROPOSAL_NUMBER: ${{ steps.propose.outputs.prs_created == 'true' && fromJSON(steps.propose.outputs.pr).number || '' }}
         run: |
-          metadata="$RUNNER_TEMP/dated-info.json"
-          if [[ ! -s "$metadata" ]]; then
+          master="$(git ls-remote --exit-code origin refs/heads/master | cut -f1)"
+          if [ "$master" != "$GITHUB_SHA" ]; then
+            echo "::notice::Master advanced. The newer master run will prepare its notes."
             exit 0
           fi
-          if cmp -s "$metadata" "$RUNNER_TEMP/proposal-info.json"; then
-            # Refresh proposal CI after a base-only changelog correction.
-            behind=$(gh api "repos/$GH_REPO/compare/$PROPOSAL_SHA...$SOURCE_SHA" --jq '.ahead_by')
-            [[ "$behind" =~ ^[0-9]+$ ]]
-            if (( behind > 0 )); then
-              gh api --method PUT "repos/$GH_REPO/pulls/$PROPOSAL_NUMBER/update-branch" \
-                -f "expected_head_sha=$PROPOSAL_SHA"
+          # A newly created proposal may not be visible to the PR list yet.
+          number="$PROPOSAL_NUMBER"
+          if [ -z "$number" ]; then
+            number="$(gh pr list --base master --head "$RELEASE_BRANCH" --state open --label 'autorelease: pending' \
+              --json number,isCrossRepository --jq '[.[] | select(.isCrossRepository == false)] | .[0].number // empty')"
+            if [ -z "$number" ]; then exit 0; fi
+          fi
+          [[ "$number" =~ ^[1-9][0-9]*$ ]]
+          release_head() {
+            gh api "repos/$GH_REPO/pulls/$number" |
+              jq -r --arg repo "$GH_REPO" --arg branch "$RELEASE_BRANCH" '
+                select(.state == "open" and .base.repo.full_name == $repo and .base.ref == "master"
+                  and .head.repo.full_name == $repo and .head.ref == $branch
+                  and any(.labels[]; .name == "autorelease: pending")) | .head.sha'
+          }
+          for attempt in {1..12}; do
+            if head="$(release_head)" && [[ "$head" =~ ^[0-9a-f]{40}$ ]] &&
+              git fetch --no-tags origin "refs/heads/$RELEASE_BRANCH" &&
+              [ "$(git rev-parse FETCH_HEAD)" = "$head" ]; then
+              break
             fi
+            if [ "$attempt" -eq 12 ]; then
+              echo "::error::Could not verify release PR #$number and match its head to $RELEASE_BRANCH."
+              exit 1
+            fi
+            sleep 5
+          done
+          git merge-base --is-ancestor "$GITHUB_SHA" "$head"
+          # Execute only the same tooling as master. A prior finalization may have
+          # removed fragments, but the release branch may never change their contents.
+          git diff --name-status --no-renames -z "$GITHUB_SHA" "$head" > "$RUNNER_TEMP/release-diff"
+          while IFS= read -r -d '' status && IFS= read -r -d '' path; do
+            case "$status:$path" in
+              M:info.json | M:changelog.txt | M:.github/version.txt | M:.github/.release-please-manifest.json) ;;
+              D:changelog/unreleased/*.txt) ;;
+              *) echo "::error::Unexpected release branch change: $status $path"; exit 1 ;;
+            esac
+          done < "$RUNNER_TEMP/release-diff"
+          tree="$RUNNER_TEMP/release-pr"
+          git worktree add --detach "$tree" "$head"
+          source="$PWD"
+          cd "$tree"
+          # Last refresh wins. finalize writes today in the configured timezone
+          # (America/Los_Angeles unless tools/release-metadata.json overrides it)
+          # into the newest changelog section and info.json. This job does not
+          # pass a day. Older sections stay as recorded.
+          python3 tools/release_metadata.py --notes-from "$source"
+          git add -u
+          python3 tools/prepare_release.py --tag "v$(cat .github/version.txt)"
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'chore: finalize player release notes'
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+
+      - name: Push finalized player notes
+        if: steps.finalize.outputs.head != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          EXPECTED_HEAD: ${{ steps.finalize.outputs.head }}
+        run: |
+          cd "$RUNNER_TEMP/release-pr"
+          master="$(git ls-remote --exit-code origin refs/heads/master | cut -f1)"
+          if [ "$master" != "$GITHUB_SHA" ]; then
+            echo "::notice::Master advanced. The newer master run will prepare its notes."
             exit 0
           fi
-          jq -n --arg repo "$GH_REPO" --arg branch "$RELEASE_BRANCH" --arg sha "$PROPOSAL_SHA" \
-            --arg contents "$(base64 -w 0 "$metadata")" '{
-              query: "mutation($input: CreateCommitOnBranchInput!) {
-                createCommitOnBranch(input: $input) { commit { oid } }
-              }",
-              variables: { input: {
-                branch: { repositoryNameWithOwner: $repo, branchName: $branch },
-                expectedHeadOid: $sha,
-                message: { headline: "chore: sync mod date from changelog" },
-                fileChanges: { additions: [{ path: "info.json", contents: $contents }] }
-              } }
-            }' | gh api graphql --input -
+          test "$(git rev-parse HEAD^)" = "$EXPECTED_HEAD"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push \
+            --force-with-lease="refs/heads/$RELEASE_BRANCH:$EXPECTED_HEAD" origin "HEAD:refs/heads/$RELEASE_BRANCH"

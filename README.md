@@ -6,5 +6,6 @@ Currently Maintained by: [jatmn](https://mods.factorio.com/user/jatmn)
 ## Releases
 
 See [release automation and installation](docs/releases.md) for the draft release process,
-installable ZIP assets and recovery. The current mod version and compatibility
-requirements are declared in [info.json](info.json).
+installable ZIP assets and recovery. Player-facing changes belong in
+`changelog/unreleased/*.txt`, not in a hand-edited `changelog.txt`. The current
+mod version and compatibility requirements are declared in [info.json](info.json).

@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Exercise release preparation through its CLI and the real ZIP tools."""
-import base64
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 import zipfile
 
+from release_metadata import LAYOUT, SEPARATOR, finalize, package_metadata
 from test_package import PackageSourceTests
 
 
@@ -19,7 +22,7 @@ class ReleaseTests(unittest.TestCase):
 
     def setUp(self):
         PackageSourceTests.setUp(self)
-        for tool in ('prepare_release.py', 'sync_release_date.py'):
+        for tool in ('prepare_release.py', 'release_metadata.py', 'changelog.py', 'release-metadata.json'):
             shutil.copy(Path(__file__).with_name(tool), self.root / 'tools')
         info = json.loads((self.root / 'info.json').read_text())
         info.update(version='1.3.1', date='2026-10-30', factorio_version='2.1',
@@ -28,8 +31,9 @@ class ReleaseTests(unittest.TestCase):
         (self.root / '.github').mkdir()
         (self.root / '.github/.release-please-manifest.json').write_text('{".": "1.3.1"}\n')
         (self.root / '.github/version.txt').write_text('1.3.1\n')
-        self.notes = 'Version: 1.3.1\nDate: 30. 10. 2026\n  Fixes:\n    - Restored graphics.\n'
-        self.changelog = '-' * 99 + '\n' + self.notes + '-' * 99 + '\nVersion: 1.3.0\n  Changes:\n    - Old history.\n'
+        self.notes = 'Version: 1.3.1\nDate: 2026-10-30\n  Fixes:\n    - Restored graphics.\n'
+        self.changelog = ('-' * 99 + '\n' + self.notes + '-' * 99
+                          + '\nVersion: 1.3.0\nDate: 30. 10. 2026\n  Changes:\n    - Old history.\n')
         (self.root / 'changelog.txt').write_text(self.changelog)
         self.git('add', '.')
 
@@ -78,56 +82,37 @@ class ReleaseTests(unittest.TestCase):
         (self.root / '.github/.release-please-manifest.json').write_text('{".": "1.3.2"}')
         (self.root / '.github/version.txt').write_text('1.3.2')
         (self.root / 'changelog.txt').write_text(
-            '-' * 99 + '\nVersion: 1.3.2\nDate: 4.11.2026\n  Fixes:\n    - Next fix.\n'
+            '-' * 99 + '\nVersion: 1.3.2\nDate: 2026-11-04\n  Fixes:\n    - Next fix.\n'
             + self.changelog)
         result = self.prepare('v1.3.2')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.output / 'yi_railway_1.3.2.zip').exists())
         self.assertEqual(
             (self.output / 'release-notes.md').read_text(),
-            '```text\nVersion: 1.3.2\nDate: 4.11.2026\n  Fixes:\n    - Next fix.\n```\n',
+            '```text\nVersion: 1.3.2\nDate: 2026-11-04\n  Fixes:\n    - Next fix.\n```\n',
         )
 
-    def test_authored_date_sync_and_release_agreement(self):
-        metadata = self.root / 'info.json'
-        changelog = self.root / 'changelog.txt'
-        previous_info = json.loads(metadata.read_text())
-        changed_changelog = self.changelog.replace('30. 10. 2026', '4. 9. 2026')
-        changelog.write_text(changed_changelog)
-
-        def sync():
-            return subprocess.run(
-                [sys.executable, str(self.root / 'tools/sync_release_date.py'), metadata, changelog],
-                check=True, capture_output=True, text=True,
-            )
-
-        stale = self.prepare()
-        self.assertNotEqual(stale.returncode, 0)
-        self.assertIn('info.json date must match', stale.stderr)
-        self.assertEqual(list(self.output.iterdir()), [])
-
-        updated = sync()
-        self.assertEqual(json.loads(updated.stdout), {**previous_info, 'date': '2026-09-04'})
-        metadata.write_text(updated.stdout)
-        self.assertEqual(sync().stdout, updated.stdout)
+    def test_only_the_newest_section_needs_a_matching_date(self):
+        # Historical D.M.YYYY text in older sections does not block packaging.
         result = self.prepare()
         self.assertEqual(result.returncode, 0, result.stderr)
-        with zipfile.ZipFile(self.output / 'yi_railway_1.3.1.zip') as archive:
-            self.assertEqual(json.loads(archive.read('yi_railway_1.3.1/info.json'))['date'],
-                             '2026-09-04')
-
-        for current in (
-            '',
-            'Date: 31. 9. 2026\n',
-            'Date: 4. 9. 2026\nDate: 5. 9. 2026\n',
-        ):
-            with self.subTest(current=current):
-                changelog.write_text(changed_changelog.replace('Date: 4. 9. 2026\n', current))
-                self.assertEqual(sync().stdout, '')
-                self.assertNotEqual(self.prepare().returncode, 0)
-        changelog.write_text('-' * 99 + '\nVersion: 1.3.2\nDate: 5.9.2026\n'
-                             '  Fixes:\n    - Draft.\n' + changed_changelog)
-        self.assertEqual(sync().stdout, '')
+        self.assertIn('Date: 30. 10. 2026', (self.root / 'changelog.txt').read_text())
+        legacy = self.changelog.replace('Date: 2026-10-30', 'Date: 30. 10. 2026', 1)
+        (self.root / 'changelog.txt').write_text(legacy)
+        shutil.rmtree(self.output)
+        self.output.mkdir()
+        stale = self.prepare()
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertIn('info.json date does not match', stale.stderr)
+        self.assertEqual(list(self.output.iterdir()), [])
+        notes = self.root / 'changelog/unreleased'
+        notes.mkdir(parents=True)
+        (notes / 'README.md').write_text('not a player note\n')
+        (notes / 'fix.txt').write_text('  Bugfixes:\n    - Still pending.\n')
+        (self.root / 'changelog.txt').write_text(self.changelog)
+        pending = self.prepare()
+        self.assertNotEqual(pending.returncode, 0)
+        self.assertIn('fragments', pending.stderr)
 
     def test_placeholder_notes_stop_before_build(self):
         for entry in ('', '   ', '\t'):
@@ -204,6 +189,10 @@ class ReleaseTests(unittest.TestCase):
         if manifest:
             self.assertLessEqual(tuple(map(int, manifest['.'].split('.'))),
                                  tuple(map(int, version.split('.'))))
+        changelog = (root / 'changelog.txt').read_text()
+        self.assertTrue(changelog.startswith('-' * 99 + '\nVersion: 1.4.1\nDate: 29.11.2026\n'))
+        self.assertIn('Date: 4.11.2026\n', changelog)
+        self.assertFalse((root / 'tools/sync_release_date.py').exists())
 
     def test_unpublished_draft_stops_normal_workflow_before_release_please(self):
         workflow = (Path(__file__).resolve().parents[1] /
@@ -247,104 +236,18 @@ class ReleaseTests(unittest.TestCase):
         # Workflow/job env applies to every step; build must not receive secrets.
         for scope in (workflow.split('    steps:', 1)[0],
                       self.workflow_step('Build and validate the release'),
-                      self.workflow_step('Prepare the authored release date')):
+                      self.workflow_step('Checkout master for player notes')):
             self.assertNotIn('GH_TOKEN:', scope)
             self.assertNotIn('secrets.', scope)
             self.assertNotIn('github.token', scope)
+        self.assertNotIn('sync_release_date.py', workflow)
         for name in ('Require unfinished publication to be resumed first',
                      'Locate the unpublished release commit',
-                     'Attach the installable mod and publish'):
+                     'Attach the installable mod and publish',
+                     'Finalize player notes on the verified release branch',
+                     'Push finalized player notes'):
             self.assertIn('          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}',
                           self.workflow_step(name).split('        run:', 1)[0])
-
-    def test_workflow_synchronizes_the_pending_proposal_at_expected_head(self):
-        read = textwrap.dedent(self.workflow_step('Read the open release proposal')
-                               .split('        run: |\n', 1)[1].split('\n\n', 1)[0])
-        write = textwrap.dedent(self.workflow_step('Synchronize the release proposal')
-                                .split('        run: |\n', 1)[1])
-        sha = '7' * 40
-        source_sha = '8' * 40
-        branch = 'release-please--branches--master'
-        cli = self.workspace / 'gh'
-        cli.write_text(f'#!{sys.executable}\n' + textwrap.dedent('''\
-            import base64, json, os, pathlib, subprocess, sys
-            args = sys.argv[1:]
-            work = pathlib.Path(os.environ['RUNNER_TEMP'])
-            if args[:2] == ['pr', 'list']:
-                assert args[2:-1] == [
-                    '--base', 'master', '--head', os.environ['RELEASE_BRANCH'],
-                    '--state', 'open', '--json', 'number,headRefOid,isCrossRepository,labels',
-                    '--jq',
-                ], args
-                subprocess.run(['jq', '-r', args[-1]], input=os.environ['FIXTURE_PRS'],
-                               text=True, check=True)
-            elif args[:2] == ['api', 'graphql']:
-                assert args[2:] == ['--input', '-'], args
-                (work / 'mutation.json').write_text(sys.stdin.read())
-                sys.exit(int(os.environ.get('FIXTURE_WRITE_EXIT', '0')))
-            elif args[:3] == ['api', '--method', 'PUT']:
-                assert args[3:] == ['repos/fixture/fixture/pulls/8/update-branch', '-f',
-                                    f"expected_head_sha={os.environ['PROPOSAL_SHA']}"], args
-                (work / 'refresh').touch()
-                sys.exit(int(os.environ.get('FIXTURE_WRITE_EXIT', '0')))
-            elif 'compare/' in args[1]:
-                head, base = os.environ['PROPOSAL_SHA'], os.environ['SOURCE_SHA']
-                assert args == ['api', f'repos/fixture/fixture/compare/{head}...{base}',
-                                '--jq', '.ahead_by'], args
-                print(os.environ['FIXTURE_BEHIND'])
-            else:
-                assert args == ['api', f"repos/fixture/fixture/contents/info.json?ref={os.environ['PROPOSAL_SHA']}",
-                                '--jq', '.content'], args
-                print(base64.b64encode(b'{"version":"1.3.1"}').decode())
-            '''))
-        cli.chmod(0o755)
-        output = self.workspace / 'outputs'
-        env = {**os.environ, 'PATH': str(self.workspace) + os.pathsep + os.environ['PATH'],
-               'GH_REPO': 'fixture/fixture', 'RELEASE_BRANCH': branch, 'PROPOSAL_SHA': sha,
-               'PROPOSAL_NUMBER': '8', 'SOURCE_SHA': source_sha,
-               'RUNNER_TEMP': str(self.workspace), 'GITHUB_OUTPUT': str(output)}
-        run = ['bash', '-e', '-o', 'pipefail', '-c']
-        pending = {'number': 8, 'headRefOid': sha, 'isCrossRepository': False,
-                   'labels': [{'name': 'autorelease: pending'}]}
-        unrelated = [
-            {**pending, 'number': 9, 'isCrossRepository': True},
-            {**pending, 'number': 10, 'labels': [{'name': 'autorelease: tagged'}]},
-        ]
-        subprocess.run([*run, read], env={**env, 'FIXTURE_PRS': json.dumps(unrelated)}, check=True)
-        self.assertFalse(output.exists())
-        subprocess.run([*run, read], env={**env, 'FIXTURE_PRS': json.dumps([*unrelated, pending])},
-                       check=True)
-        self.assertEqual(output.read_text(), f'number=8\nsha={sha}\n')
-        original_info = self.workspace / 'proposal-info.json'
-        self.assertEqual(original_info.read_text(), '{"version":"1.3.1"}')
-
-        subprocess.run([*run, write], env=env, check=True)
-        mutation = self.workspace / 'mutation.json'
-        refresh = self.workspace / 'refresh'
-        self.assertFalse(mutation.exists())
-        self.assertFalse(refresh.exists())
-        updated_info = self.workspace / 'dated-info.json'
-        updated_info.write_bytes(original_info.read_bytes())
-        subprocess.run([*run, write], env={**env, 'FIXTURE_BEHIND': '0'}, check=True)
-        self.assertFalse(refresh.exists())
-        subprocess.run([*run, write], env={**env, 'FIXTURE_BEHIND': '1'}, check=True)
-        self.assertTrue(refresh.exists())
-        self.assertFalse(mutation.exists())
-        failed_refresh = subprocess.run([*run, write], env={**env, 'FIXTURE_BEHIND': '1',
-                                                            'FIXTURE_WRITE_EXIT': '1'})
-        self.assertEqual(failed_refresh.returncode, 1)
-        dated_info = '{"version":"1.3.1","date":"2026-09-04"}'
-        updated_info.write_text(dated_info)
-        subprocess.run([*run, write], env=env, check=True)
-        payload = json.loads(mutation.read_text())['variables']['input']
-        self.assertEqual(payload['branch'],
-                         {'repositoryNameWithOwner': 'fixture/fixture', 'branchName': branch})
-        self.assertEqual(payload['expectedHeadOid'], sha)
-        self.assertEqual(payload['fileChanges'], {'additions': [
-            {'path': 'info.json', 'contents': base64.b64encode(dated_info.encode()).decode()},
-        ]})
-        failed = subprocess.run([*run, write], env={**env, 'FIXTURE_WRITE_EXIT': '1'})
-        self.assertEqual(failed.returncode, 1)
 
     def test_publication_rechecks_remote_state_before_each_write(self):
         script = textwrap.dedent(self.workflow_step(
@@ -431,5 +334,388 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(json.loads(calls.read_text()), expected_calls)
 
 
+class ReleaseDateStamp(unittest.TestCase):
+    """Refresh dates for the pending release. These fail while the first UTC day is kept."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.history = SEPARATOR + 'Version: 0.1.0\nDate: 2020-01-15\n  Info:\n    - First release.\n'
+        self.write_release('0.1.1')
+        self.source = self.note_source('  Bugfixes:\n    - Keep delivered cargo.\n')
+
+    def write_release(self, version, info_date=None):
+        info = {'name': 'example-mod', 'version': version, 'title': 'Example', 'author': 'tester'}
+        if info_date is not None:
+            info['date'] = info_date
+        (self.root / 'info.json').write_text(json.dumps(info, indent=2) + '\n')
+        github = self.root / '.github'
+        github.mkdir(exist_ok=True)
+        (github / 'version.txt').write_text(version + '\n')
+        manifest = self.root / LAYOUT['manifest']
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text('{ ".": "' + version + '" }\n')
+        (self.root / 'changelog.txt').write_text(self.history)
+
+    def note_source(self, fragment):
+        source = self.root / 'main-notes'
+        notes = source / 'changelog' / 'unreleased'
+        notes.mkdir(parents=True, exist_ok=True)
+        (source / 'changelog.txt').write_text(self.history)
+        (notes / 'fix.txt').write_text(fragment)
+        return source
+
+    def pending_and_history(self):
+        text = (self.root / 'changelog.txt').read_text()
+        pending, marker, older = text.partition(SEPARATOR + 'Version: 0.1.0\n')
+        self.assertEqual(marker, SEPARATOR + 'Version: 0.1.0\n')
+        return pending, older
+
+    def test_later_refresh_overwrites_pending_date_in_changelog_and_info(self):
+        finalize(self.root, '2026-11-04', self.source)
+        finalize(self.root, '2026-11-20', self.source)
+        pending, older = self.pending_and_history()
+        self.assertIn('Date: 2026-11-20\n', pending)
+        self.assertNotIn('Date: 2026-11-04', pending)
+        self.assertEqual(older, 'Date: 2020-01-15\n  Info:\n    - First release.\n')
+        info = json.loads((self.root / 'info.json').read_text())
+        self.assertEqual(info['date'], '2026-11-20')
+        self.assertEqual(info['name'], 'example-mod')
+        self.assertEqual(info['version'], '0.1.1')
+
+    def test_older_sections_keep_their_dates_when_the_pending_day_changes(self):
+        legacy = SEPARATOR + 'Version: 0.1.0\nDate: 30. 10. 2026\n  Info:\n    - First release.\n'
+        self.history = legacy
+        self.write_release('0.1.1')
+        self.source = self.note_source('  Bugfixes:\n    - Keep delivered cargo.\n')
+        finalize(self.root, '2026-11-04', self.source)
+        before = (self.root / 'changelog.txt').read_text().split(SEPARATOR + 'Version: 0.1.0\n', 1)[1]
+        finalize(self.root, '2031-02-03', self.source)
+        text = (self.root / 'changelog.txt').read_text()
+        pending, older = text.partition(SEPARATOR + 'Version: 0.1.0\n')[0], text.split(
+            SEPARATOR + 'Version: 0.1.0\n', 1)[1]
+        self.assertEqual(older, before)
+        self.assertIn('Date: 2031-02-03\n', pending)
+        self.assertNotIn('2031-02-03', older)
+        self.assertIn('Date: 30. 10. 2026\n', older)
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2031-02-03')
+
+    def test_refresh_keeps_existing_info_json_indentation(self):
+        four = json.dumps(
+            {'name': 'example-mod', 'version': '0.1.1', 'title': 'Example', 'author': 'tester'},
+            indent=4,
+        ) + '\n'
+        (self.root / 'info.json').write_text(four)
+        finalize(self.root, '2026-11-04', self.source)
+        written = (self.root / 'info.json').read_text()
+        self.assertIn('\n    "date": "2026-11-04"', written)
+        self.assertEqual(written, json.dumps(json.loads(written), indent=4, ensure_ascii=False) + '\n')
+        # A retry that drops a stale date keeps that same indent.
+        legacy = (SEPARATOR + 'Version: 0.1.1\nDate: 30. 10. 2026\n  Info:\n'
+                  '    - No player-facing changes.\n' + self.history)
+        (self.root / 'changelog.txt').write_text(legacy)
+        finalize(self.root, '2026-12-01')
+        cleared = (self.root / 'info.json').read_text()
+        self.assertNotIn('"date"', cleared)
+        self.assertEqual(cleared, json.dumps(json.loads(cleared), indent=4, ensure_ascii=False) + '\n')
+        # A file with no indent gets the two-space default.
+        (self.root / 'info.json').write_text(
+            '{"name": "example-mod", "version": "0.1.1", "title": "Example", "author": "tester"}\n')
+        (self.root / 'changelog.txt').write_text(self.history)
+        finalize(self.root, '2026-11-04', self.source)
+        defaulted = (self.root / 'info.json').read_text()
+        self.assertTrue(defaulted.startswith('{\n  "name"'))
+        self.assertIn('\n  "date": "2026-11-04"', defaulted)
+        tabbed = json.dumps(
+            {'name': 'example-mod', 'version': '0.1.1', 'title': 'Example', 'author': 'tester'},
+            indent='\t',
+        ) + '\n'
+        (self.root / 'info.json').write_text(tabbed)
+        (self.root / 'changelog.txt').write_text(self.history)
+        finalize(self.root, '2026-11-04', self.source)
+        tabbed_out = (self.root / 'info.json').read_text()
+        self.assertIn('\n\t"date": "2026-11-04"', tabbed_out)
+        self.assertEqual(tabbed_out, json.dumps(json.loads(tabbed_out), indent='\t', ensure_ascii=False) + '\n')
+
+    def test_refresh_keeps_crlf_history_bytes(self):
+        history = self.history.replace('\n', '\r\n')
+        (self.root / 'changelog.txt').write_bytes(history.encode())
+        (self.source / 'changelog.txt').write_bytes(history.encode())
+        finalize(self.root, '2026-11-04', self.source)
+        written = (self.root / 'changelog.txt').read_bytes()
+        newer, older = written.split(b'Version: 0.1.0\r\n', 1)
+        self.assertIn(b'Version: 0.1.1\nDate: 2026-11-04\n', newer)
+        self.assertEqual(older, b'Date: 2020-01-15\r\n  Info:\r\n    - First release.\r\n')
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-11-04')
+        # A later refresh of an already-prepared CRLF checkout leaves those bytes alone.
+        prepared = written
+        finalize(self.root, '2099-01-01')
+        self.assertEqual((self.root / 'changelog.txt').read_bytes(), prepared)
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-11-04')
+        whole = (
+            SEPARATOR + 'Version: 0.1.1\nDate: 2026-11-04\n  Info:\n'
+            '    - No player-facing changes.\n' + self.history
+        ).replace('\n', '\r\n').encode()
+        (self.root / 'changelog.txt').write_bytes(whole)
+        finalize(self.root, '2099-01-01')
+        self.assertEqual((self.root / 'changelog.txt').read_bytes(), whole)
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-11-04')
+
+    def test_info_json_gains_date_when_the_key_is_missing(self):
+        info = json.loads((self.root / 'info.json').read_text())
+        self.assertNotIn('date', info)
+        finalize(self.root, '2026-11-04', self.source)
+        stamped = json.loads((self.root / 'info.json').read_text())
+        self.assertEqual(list(stamped), ['name', 'version', 'date', 'title', 'author'])
+        self.assertEqual(stamped['date'], '2026-11-04')
+        self.assertEqual(stamped['title'], 'Example')
+        pending, older = self.pending_and_history()
+        self.assertIn('Date: 2026-11-04\n', pending)
+        self.assertIn('Date: 2020-01-15\n', older)
+
+    def test_local_retry_copies_the_prepared_date_into_info_json(self):
+        finalize(self.root, '2026-11-04', self.source)
+        changelog = (self.root / 'changelog.txt').read_text()
+        info = json.loads((self.root / 'info.json').read_text())
+        del info['date']
+        (self.root / 'info.json').write_text(json.dumps(info, indent=2) + '\n')
+        finalize(self.root, '2026-12-01')
+        self.assertEqual((self.root / 'changelog.txt').read_text(), changelog)
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-11-04')
+        pending, older = self.pending_and_history()
+        self.assertIn('Date: 2026-11-04\n', pending)
+        self.assertEqual(older, 'Date: 2020-01-15\n  Info:\n    - First release.\n')
+
+    def test_local_retry_keeps_a_legacy_changelog_date(self):
+        for legacy in ('03. 02. 2031', '20310203', '2031-02-31'):
+            with self.subTest(legacy=legacy):
+                self.write_release('0.1.1')
+                text = (SEPARATOR + 'Version: 0.1.1\nDate: ' + legacy
+                        + '\n  Info:\n    - No player-facing changes.\n' + self.history)
+                (self.root / 'changelog.txt').write_text(text)
+                finalize(self.root, '2026-12-01')
+                self.assertEqual((self.root / 'changelog.txt').read_text(), text)
+                self.assertNotIn('date', json.loads((self.root / 'info.json').read_text()))
+                info, notes = package_metadata(self.root)
+                self.assertNotIn('date', info)
+                self.assertIn('Date: ' + legacy, notes)
+
+    def test_injected_clock_stamps_the_pacific_day(self):
+        from release_metadata import pacific_today
+        # 07:30 UTC is still the previous evening in Pacific in winter (PST).
+        # 06:30 UTC is still the previous evening in summer (PDT).
+        winter = datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc)
+        summer = datetime(2026, 7, 4, 6, 30, tzinfo=timezone.utc)
+        self.assertEqual(pacific_today(winter), '2026-12-07')
+        self.assertEqual(pacific_today(summer), '2026-07-03')
+        finalize(self.root, source=self.source, now=winter)
+        pending, older = self.pending_and_history()
+        self.assertIn('Date: 2026-12-07\n', pending)
+        self.assertNotIn('2026-12-08', pending)
+        self.assertEqual(older, 'Date: 2020-01-15\n  Info:\n    - First release.\n')
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-12-07')
+
+    def test_metadata_files_are_replaced_atomically(self):
+        finalize(self.root, '2026-11-04', self.source)
+        info_path = self.root / 'info.json'
+        changelog_path = self.root / 'changelog.txt'
+        replaced = []
+        real_replace = os.replace
+
+        def record(src, dst):
+            replaced.append(Path(dst).name)
+            real_replace(src, dst)
+
+        with patch('release_metadata.os.replace', side_effect=record):
+            finalize(self.root, '2026-11-20', self.source)
+        self.assertEqual(replaced, ['changelog.txt', 'info.json'])
+        self.assertFalse(any(name.startswith('.changelog.txt.') or name.startswith('.info.json.')
+                             for name in os.listdir(self.root)))
+
+        before_info = info_path.read_text()
+        before_changelog = changelog_path.read_text()
+        with patch('release_metadata.os.replace', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                finalize(self.root, '2026-12-01', self.source)
+        self.assertEqual(info_path.read_text(), before_info)
+        self.assertEqual(changelog_path.read_text(), before_changelog)
+        self.assertFalse(any(name.startswith('.changelog.txt.') or name.startswith('.info.json.')
+                             for name in os.listdir(self.root)))
+
+        info = json.loads(before_info)
+        del info['date']
+        info_path.write_text(json.dumps(info, indent=2) + '\n')
+        with patch('release_metadata.os.replace', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                finalize(self.root, '2030-01-01')
+        self.assertNotIn('date', json.loads(info_path.read_text()))
+        self.assertEqual(changelog_path.read_text(), before_changelog)
+
+        self.write_release('0.1.1', info_date='2020-01-15')
+        legacy = (SEPARATOR + 'Version: 0.1.1\nDate: 03. 02. 2031\n  Info:\n'
+                  '    - No player-facing changes.\n' + self.history)
+        changelog_path.write_text(legacy)
+        with patch('release_metadata.os.replace', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                finalize(self.root, '2026-12-01')
+        self.assertEqual(json.loads(info_path.read_text())['date'], '2020-01-15')
+        self.assertEqual(changelog_path.read_text(), legacy)
+
+    def test_atomic_replace_keeps_existing_permissions(self):
+        info_path = self.root / 'info.json'
+        changelog_path = self.root / 'changelog.txt'
+        os.chmod(info_path, 0o600)
+        os.chmod(changelog_path, 0o600)
+        finalize(self.root, '2026-11-04', self.source)
+        self.assertEqual(info_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(changelog_path.stat().st_mode & 0o777, 0o600)
+        finalize(self.root, '2026-11-20', self.source)
+        self.assertEqual(info_path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(changelog_path.stat().st_mode & 0o777, 0o600)
+
+    def test_local_retry_clears_a_stale_info_date_without_a_copyable_day(self):
+        cases = (
+            ('missing', ''),
+            ('dotted', 'Date: 03. 02. 2031\n'),
+            ('compact', 'Date: 20310203\n'),
+            ('impossible', 'Date: 2031-02-31\n'),
+        )
+        for name, date_line in cases:
+            with self.subTest(name=name):
+                self.write_release('0.1.1', info_date='2020-01-15')
+                text = (SEPARATOR + 'Version: 0.1.1\n' + date_line
+                        + '  Info:\n    - No player-facing changes.\n' + self.history)
+                (self.root / 'changelog.txt').write_text(text)
+                with self.assertRaisesRegex(ValueError, 'date'):
+                    package_metadata(self.root)
+                finalize(self.root, '2026-12-01')
+                self.assertEqual((self.root / 'changelog.txt').read_text(), text)
+                self.assertNotIn('date', json.loads((self.root / 'info.json').read_text()))
+                packaged, notes = package_metadata(self.root)
+                self.assertNotIn('date', packaged)
+                if date_line:
+                    self.assertIn(date_line.strip(), notes)
+
+    def test_stable_package_requires_a_matching_info_date(self):
+        text = (SEPARATOR + 'Version: 0.1.1\nDate: 2026-11-04\n  Info:\n'
+                '    - No player-facing changes.\n' + self.history)
+        (self.root / 'changelog.txt').write_text(text)
+        with self.assertRaisesRegex(ValueError, 'date'):
+            package_metadata(self.root)
+        info = json.loads((self.root / 'info.json').read_text())
+        info['date'] = '2026-11-04'
+        (self.root / 'info.json').write_text(json.dumps(info, indent=2) + '\n')
+        packaged, notes = package_metadata(self.root)
+        self.assertEqual(packaged['date'], '2026-11-04')
+        self.assertIn('Date: 2026-11-04\n', notes)
+        info['date'] = '1999-01-01'
+        (self.root / 'info.json').write_text(json.dumps(info, indent=2) + '\n')
+        with self.assertRaisesRegex(ValueError, 'date'):
+            package_metadata(self.root)
+
+    def test_omitted_date_follows_the_configured_timezone(self):
+        layout = {**LAYOUT, 'timezone': 'Europe/Berlin'}
+        # 07:30 UTC is 08:30 in Berlin and still the previous evening in Los Angeles.
+        instant = datetime(2026, 12, 8, 7, 30, tzinfo=timezone.utc)
+        finalize(self.root, source=self.source, now=instant, layout=layout)
+        pending, older = self.pending_and_history()
+        self.assertIn('Date: 2026-12-08\n', pending)
+        self.assertNotIn('Date: 2026-12-07', pending)
+        self.assertEqual(older, 'Date: 2020-01-15\n  Info:\n    - First release.\n')
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-12-08')
+        finalize(self.root, '2026-01-02', self.source, now=instant, layout=layout)
+        pending, older = self.pending_and_history()
+        self.assertIn('Date: 2026-01-02\n', pending)
+        self.assertEqual(older, 'Date: 2020-01-15\n  Info:\n    - First release.\n')
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-01-02')
+
+    def test_prepare_job_uses_the_pacific_day_and_commits_info_json(self):
+        workflow = (Path(__file__).resolve().parents[1] /
+                    '.github/workflows/release-please.yml').read_text()
+        command = None
+        for line in workflow.splitlines():
+            code = line.split('#', 1)[0].strip()
+            if 'release_metadata.py' not in code:
+                continue
+            self.assertIsNone(command)
+            command = code
+        self.assertEqual(command, 'python3 tools/release_metadata.py --notes-from "$source"')
+        self.assertNotIn('--date', command)
+        self.assertNotIn('date -u', workflow)
+        self.assertNotIn('--previous-changelog', workflow)
+        docs = (Path(__file__).resolve().parents[1] / 'docs/releases.md').read_text()
+        self.assertIn('The release workflow does not pass a date', docs)
+        clock = self.root / 'frozen-clock'
+        clock.mkdir()
+        (clock / 'sitecustomize.py').write_text(
+            'import datetime as _datetime\n'
+            '_fixed = _datetime.datetime(2026, 12, 8, 7, 30, tzinfo=_datetime.timezone.utc)\n'
+            '_real_datetime = _datetime.datetime\n'
+            'class _Frozen(_real_datetime):\n'
+            '    @classmethod\n'
+            '    def now(cls, tz=None):\n'
+            '        if tz is None:\n'
+            '            return _fixed.replace(tzinfo=None)\n'
+            '        return _fixed.astimezone(tz)\n'
+            '_datetime.datetime = _Frozen\n')
+        env = os.environ.copy()
+        env['source'] = str(self.source)
+        env['root'] = str(self.root)
+        env['PYTHONPATH'] = str(clock) + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+        repo = Path(__file__).resolve().parents[1]
+        result = subprocess.run(['bash', '-c', command + ' --root "$root"'], cwd=repo, env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pending, older = self.pending_and_history()
+        self.assertIn('Date: 2026-12-07\n', pending)
+        self.assertNotIn('2026-12-08', pending)
+        self.assertEqual(older, 'Date: 2020-01-15\n  Info:\n    - First release.\n')
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-12-07')
+        step = workflow.split('          python3 tools/release_metadata.py --notes-from "$source"\n', 1)[1]
+        self.assertIn('git add -u', step.split('python3 tools/prepare_release.py', 1)[0])
+
+    def test_cli_stamps_an_injected_pacific_instant(self):
+        script = Path(__file__).resolve().with_name('release_metadata.py')
+        result = subprocess.run(
+            [sys.executable, str(script), '--root', str(self.root), '--notes-from', str(self.source),
+             '--now', '2026-12-08T07:30:00+00:00'],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pending, older = self.pending_and_history()
+        self.assertIn('Date: 2026-12-07\n', pending)
+        self.assertEqual(older, 'Date: 2020-01-15\n  Info:\n    - First release.\n')
+        self.assertEqual(json.loads((self.root / 'info.json').read_text())['date'], '2026-12-07')
+
+    def test_path_config_lets_another_repo_keep_its_layout(self):
+        from release_metadata import DEFAULT_CONFIG
+        root = self.root / 'other'
+        root.mkdir()
+        info = root / 'mod' / 'info.json'
+        info.parent.mkdir()
+        info.write_text(json.dumps({'name': 'other-mod', 'version': '1.2.0', 'title': 'Other', 'author': 'tester'},
+                                   indent=2) + '\n')
+        (root / 'release').mkdir()
+        (root / 'release' / 'version.txt').write_text('1.2.0\n')
+        (root / 'release' / 'manifest.json').write_text('{ ".": "1.2.0" }\n')
+        history = SEPARATOR + 'Version: 1.1.0\nDate: 2019-05-05\n  Info:\n    - Previous.\n'
+        (root / 'player').mkdir()
+        (root / 'player' / 'changelog.txt').write_text(history)
+        source = root / 'from-main'
+        (source / 'player' / 'unreleased').mkdir(parents=True)
+        (source / 'player' / 'changelog.txt').write_text(history)
+        (source / 'player' / 'unreleased' / 'fix.txt').write_text('  Bugfixes:\n    - Port the notes.\n')
+        layout = {**DEFAULT_CONFIG, 'info': 'mod/info.json', 'changelog': 'player/changelog.txt',
+                  'notes': 'player/unreleased', 'version_file': 'release/version.txt',
+                  'manifest': 'release/manifest.json'}
+        finalize(root, '2026-11-20', source, layout=layout)
+        text = (root / 'player' / 'changelog.txt').read_text()
+        self.assertIn('Date: 2026-11-20\n', text)
+        self.assertIn('Date: 2019-05-05\n', text)
+        self.assertEqual(json.loads(info.read_text())['date'], '2026-11-20')
+        self.assertFalse((root / 'info.json').exists())
+
+
+
 if __name__ == '__main__':
-    unittest.main(defaultTest='ReleaseTests')
+    unittest.main(defaultTest=['ReleaseTests', 'ReleaseDateStamp'])
