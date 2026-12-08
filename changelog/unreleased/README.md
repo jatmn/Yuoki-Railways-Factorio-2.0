@@ -17,4 +17,4 @@ a colon, then bullets indented four spaces. End the file with a newline.
     - Short description of the player-facing fix.
 ```
 
-`README.md` is not a player note. Only `*.txt` files are assembled.
+`README.md` and `.gitkeep` are not player notes. Only `*.txt` files are assembled.
