@@ -1474,16 +1474,38 @@ class ReleaseDateStamp(unittest.TestCase):
                     write_info_date(self.root, value)
                 self.assertEqual((self.root / 'info.json').read_text(), original_info)
 
-    def test_real_changelog_history_still_passes_note_validation(self):
+    def _validate_shipped_changelog_history(self, root):
         from release_metadata import _newest_version, validate_notes
-        root = Path(__file__).resolve().parents[1]
         text = (root / 'changelog.txt').read_text()
         # The pending section's version and date change on a release-branch
         # refresh. Check grammar against the changelog top, not info.json.
         validate_notes(text, _newest_version(text))
+
+    def test_real_changelog_history_still_passes_note_validation(self):
+        root = Path(__file__).resolve().parents[1]
+        text = (root / 'changelog.txt').read_text()
+        self._validate_shipped_changelog_history(root)
         self.assertIn('Date: 29.11.2026\n', text)
         self.assertIn('Date: 4.11.2026\n', text)
         self.assertIn('Added Fuel Plant recipes', text)
+
+    def test_release_please_interim_snapshot_passes_history_validation(self):
+        from release_metadata import _newest_version, validate_notes
+        root = Path(__file__).resolve().parents[1]
+        text = (root / 'changelog.txt').read_text()
+        changelog_version = _newest_version(text)
+        bumped = '.'.join(
+            str(int(part) + (index == 2)) for index, part in enumerate(changelog_version.split('.')))
+        self.assertNotEqual(bumped, changelog_version)
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            shutil.copy(root / 'changelog.txt', work / 'changelog.txt')
+            info = json.loads((root / 'info.json').read_text())
+            info['version'] = bumped
+            (work / 'info.json').write_text(json.dumps(info, indent=2) + '\n')
+            with self.assertRaisesRegex(ValueError, 'Changelog top version does not match'):
+                validate_notes(text, bumped)
+            self._validate_shipped_changelog_history(work)
 
     def test_history_validation_survives_release_branch_refresh(self):
         import re
@@ -1495,12 +1517,6 @@ class ReleaseDateStamp(unittest.TestCase):
         self.assertNotEqual(refreshed_head, head)
         refreshed = refreshed_head + older
         validate_notes(refreshed, _newest_version(refreshed))
-        changelog_version = _newest_version(text)
-        bumped = '.'.join(
-            str(int(part) + (index == 2)) for index, part in enumerate(changelog_version.split('.')))
-        with self.assertRaisesRegex(ValueError, 'Changelog top version does not match'):
-            validate_notes(text, bumped)
-        validate_notes(text, changelog_version)
 
     def test_validate_notes_keys_the_whole_entry(self):
         from release_metadata import validate_notes
