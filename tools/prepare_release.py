@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 
 from package import ROOT, pack, release_source
-from release_metadata import fragment_files, notes_dir, require_stable_dates
+from release_metadata import fragment_files, notes_dir, require_stable_dates, validate_notes
 from validate_package import validate
 
 
@@ -45,6 +45,7 @@ def prepare(tag, output):
 
     changelog = release_source('changelog.txt').read_text()
     section = changelog_section(changelog, version)
+    validate_notes(changelog, version)
     # Only the newest section must carry a real YYYY-MM-DD that matches info.json.
     # Older D.M.YYYY history is left as published.
     require_stable_dates(info, changelog)
