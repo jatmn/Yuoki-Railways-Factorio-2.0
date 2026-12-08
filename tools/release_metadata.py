@@ -454,7 +454,8 @@ def require_stable_dates(info, text):
     dates = []
     for line in section.splitlines():
         value = _date_line_value(line)
-        if value is None:
+        if not value:
+            # Date: and Date: followed only by spaces are missing, same as no header.
             continue
         if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) and not _copyable_day(value):
             raise ValueError('Stable release date is not a real calendar day')

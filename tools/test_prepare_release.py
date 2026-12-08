@@ -1048,6 +1048,16 @@ class ReleaseDateStamp(unittest.TestCase):
             require_stable_dates(
                 {'name': 'example-mod', 'version': '0.1.1', 'date': '2026-11-04'},
                 SEPARATOR + 'Version: 0.1.1\nDate: 2026-11-04\nDate: 2026-02-30\n  Info:\n    - Kept.\n')
+        for blank in ('Date:\n', 'Date:   \n'):
+            with self.assertRaisesRegex(ValueError, 'no date'):
+                require_stable_dates(
+                    plain, SEPARATOR + 'Version: 0.1.1\n' + blank + '  Info:\n    - Kept.\n')
+            with self.assertRaisesRegex(ValueError, 'no date'):
+                require_stable_dates(
+                    {**plain, 'date': '2026-11-04'},
+                    SEPARATOR + 'Version: 0.1.1\n' + blank + '  Info:\n    - Kept.\n')
+        require_stable_dates(
+            plain, SEPARATOR + 'Version: 0.1.1\nDate:\nDate: 06. 12. 2026\n  Info:\n    - Kept.\n')
         require_stable_dates(plain, SEPARATOR + 'Version: 0.1.1\nDate: 06. 12. 2026\n  Info:\n    - Kept.\n')
         require_stable_dates(
             {**plain, 'date': '2026-12-06'},
