@@ -239,21 +239,23 @@ def validate_notes(text, expected):
             if '\t' in line or line.rstrip() != line:
                 raise ValueError('Changelog contains tabs or trailing whitespace')
             continue
-        if '\t' in line or line.rstrip() != line:
-            raise ValueError('Changelog contains tabs or trailing whitespace')
-        if re.fullmatch(r'  \S.*:', line):
-            close_entry()
-            if category is not None and not has_entry:
-                raise ValueError('Changelog category has no entry')
-            category, has_entry = line[2:-1], False
-        elif line.startswith('    - '):
+        if line.startswith('    - '):
             if category is None:
                 raise ValueError('Changelog entry lacks a category or preceding entry')
             if not line[6:].strip():
                 raise ValueError('Changelog entry is empty')
+            if '\t' in line or line.rstrip() != line:
+                raise ValueError('Changelog contains tabs or trailing whitespace')
             close_entry()
             current = [line]
             has_entry = True
+        elif '\t' in line or line.rstrip() != line:
+            raise ValueError('Changelog contains tabs or trailing whitespace')
+        elif re.fullmatch(r'  \S.*:', line):
+            close_entry()
+            if category is not None and not has_entry:
+                raise ValueError('Changelog category has no entry')
+            category, has_entry = line[2:-1], False
         elif line.startswith('      '):
             if category is None or not has_entry or current is None:
                 raise ValueError('Changelog entry lacks a category or preceding entry')
@@ -757,17 +759,23 @@ def _git_metadata_on_path(path):
         current = parent
 
 
+def _tag_version_label(version, include_v):
+    """The version text Release Please appends after an optional component prefix."""
+    return f'v{version}' if include_v else version
+
+
 def _release_tag_name(root, version):
     """Tag for `version` from release-please config.
 
     This repo sets include-component-in-tag to false, so the tag is v<version>,
     the same form the release workflow publishes. A config that includes the
-    component uses <component><tag-separator>v<version>. A package entry inherits
-    a missing include-component-in-tag flag from the top level. Config is read
-    from the enclosing checkout root so a nested ``--root`` still matches release
-    tags.
+    component uses <component><tag-separator><version label>. A package entry
+    inherits a missing include-component-in-tag flag from the top level.
+    Config is read from the enclosing checkout root so a nested ``--root`` still
+    matches release tags.
     """
-    tag = f'v{version}'
+    include_v = True
+    tag = _tag_version_label(version, include_v)
     config_path = _release_please_config_root(root) / '.github' / 'release-please-config.json'
     if not config_path.is_file():
         return tag
@@ -779,6 +787,15 @@ def _release_tag_name(root, version):
     package = packages.get(package_key) if isinstance(packages, dict) else None
     if package is None and isinstance(packages, dict) and package_key != '.':
         package = packages.get('.')
+    include_v_setting = None
+    if isinstance(package, dict):
+        include_v_setting = package.get('include-v-in-tag')
+    if include_v_setting is None:
+        include_v_setting = config.get('include-v-in-tag')
+    if include_v_setting is not None:
+        include_v = bool(include_v_setting)
+    version_label = _tag_version_label(version, include_v)
+    tag = version_label
     include = None
     if isinstance(package, dict):
         include = package.get('include-component-in-tag')
@@ -793,13 +810,13 @@ def _release_tag_name(root, version):
         else:
             return tag
     if not isinstance(component, str) or not component.strip() or re.search(r'\s', component):
-        raise ValueError('release-please include-component-in-tag needs a component name')
+        return tag
     tag_separator = config.get('tag-separator', '-')
     if isinstance(package, dict):
         package_separator = package.get('tag-separator')
         if package_separator is not None:
             tag_separator = package_separator
-    return f'{component.strip()}{tag_separator}v{version}'
+    return f'{component.strip()}{tag_separator}{version_label}'
 
 
 def _git(root, *args, timeout=None):

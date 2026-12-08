@@ -124,6 +124,17 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIn('must contain authored entries', result.stderr)
                 self.assertEqual(list(self.output.iterdir()), [])
 
+    def test_prepare_rejects_an_empty_changelog_bullet(self):
+        sep = '-' * 99 + '\n'
+        text = (sep + 'Version: 1.3.1\nDate: 2026-10-30\n  Fixes:\n'
+                '    - \n    - Restored graphics.\n' + sep
+                + 'Version: 1.3.0\nDate: 30. 10. 2026\n  Changes:\n    - Old history.\n')
+        (self.root / 'changelog.txt').write_text(text)
+        result = self.prepare()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Changelog entry is empty', result.stderr)
+        self.assertEqual(list(self.output.iterdir()), [])
+
     def test_malformed_newest_section_boundaries_stop_before_build(self):
         separator = '-' * 99 + '\n'
         history = 'Version: 1.3.0\n  Changes:\n    - Old history.\n'
@@ -1831,6 +1842,35 @@ class ReleaseDateStamp(unittest.TestCase):
         (self.root / '.github' / 'release-please-config.json').write_text(json.dumps(config) + '\n')
         from release_metadata import _release_tag_name
         self.assertEqual(_release_tag_name(self.root, '1.2.3'), 'Yuoki/v1.2.3')
+
+    def test_release_tag_honors_include_v_in_tag_false(self):
+        config = {'include-v-in-tag': False, 'packages': {'.': {'include-component-in-tag': False}}}
+        (self.root / '.github' / 'release-please-config.json').write_text(json.dumps(config) + '\n')
+        from release_metadata import _release_tag_name
+        self.assertEqual(_release_tag_name(self.root, '0.1.1'), '0.1.1')
+
+    def test_nested_package_without_component_uses_bare_version_label(self):
+        config = {
+            'include-component-in-tag': True,
+            'include-v-in-tag': False,
+            'packages': {'mod': {'release-type': 'simple'}},
+        }
+        (self.root / '.github' / 'release-please-config.json').write_text(json.dumps(config) + '\n')
+        self.write_release('0.1.1', info_date='2026-11-04')
+        nested = self.root / 'mod'
+        nested.mkdir()
+        text = (SEPARATOR + 'Version: 0.1.1\nDate: 2026-11-04\n  Info:\n'
+                '    - Pending.\n' + self.history)
+        (nested / 'info.json').write_text((self.root / 'info.json').read_text())
+        (nested / 'changelog.txt').write_text(text)
+        nested_github = nested / '.github'
+        nested_github.mkdir()
+        for name in ('version.txt', '.release-please-manifest.json'):
+            shutil.copy2(self.root / '.github' / name, nested_github / name)
+        self._git_commit()
+        subprocess.run(['git', 'tag', '0.1.1'], cwd=self.root, check=True)
+        with self.assertRaisesRegex(ValueError, 'Release tag 0.1.1 already exists'):
+            finalize(nested, '2031-04-05')
 
 
 class FragmentGrammarTests(unittest.TestCase):
