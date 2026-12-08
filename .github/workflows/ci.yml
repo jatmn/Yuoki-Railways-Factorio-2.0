@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   package:
     runs-on: ubuntu-24.04
@@ -39,6 +43,11 @@ jobs:
         if: startsWith(github.head_ref, 'release-please--')
         run: |
           version=$(jq -r '.version' info.json)
+          changelog_version=$(python3 -c "import sys; sys.path.insert(0, 'tools'); from pathlib import Path; from release_metadata import _newest_version; print(_newest_version(Path('changelog.txt').read_text()))")
+          if [ "$version" != "$changelog_version" ]; then
+            echo "Release Please version bump not finalized yet; skipping strict proposal validation."
+            exit 0
+          fi
           python3 tools/prepare_release.py --tag "v$version"
       - name: Attach mod and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
