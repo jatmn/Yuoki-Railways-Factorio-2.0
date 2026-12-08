@@ -46,7 +46,8 @@ could contain the following:
 Leave `Version:` and `Date:` headers and `changelog.txt` to the release
 workflow. Do not reformat older sections. Separate files let independent
 changes merge without conflicting on the changelog. Changes that players do
-not need to see can omit a fragment. See
+not need to see can omit a fragment. `changelog/unreleased/README.md` and
+`.gitkeep` are placeholders, not player notes. See
 [changelog/unreleased/README.md](../changelog/unreleased/README.md).
 
 ## Maintainer sequence
@@ -59,10 +60,33 @@ not need to see can omit a fragment. See
    unless `tools/release-metadata.json` sets another) as `YYYY-MM-DD` on that
    newest section and on the top-level `date` in `info.json`, adding the key
    when it is missing. The release workflow does not pass a date. A later
-   refresh overwrites both. Older released sections stay as they were published,
-   including historical `D.M.YYYY` dates such as `29.11.2026` on 1.4.1. They
-   are not backfilled or reformatted. A release with no fragments gets an
-   explicit "No player-facing changes" note.
+   refresh overwrites both. When `--notes-from` already has this release version
+   as its newest changelog section, the stamp replaces that date in place and
+   folds fragment lines into the section. A source `info.json`, when that file
+   is present, must name that same section. A local run does not fold fragments
+   into the published section. A newer version prepends a section. A 99-dash
+   separator counts only at the start of a line. Older released sections stay
+   as they were published, including historical `D.M.YYYY` dates such as
+   `29.11.2026` on 1.4.1. They are not backfilled or reformatted. A release
+   with no fragments gets an explicit "No player-facing changes" note. Folding
+   a fragment into that section removes that exact placeholder line and keeps
+   every other line. If writing `info.json` fails after `changelog.txt` was
+   replaced, the previous changelog bytes are put back.
+   Release Please is configured with top-level `"always-update": true`, so an
+   open release PR's branch is rebuilt from `master` on every push to `master`,
+   including a same-day `docs:` or `chore:` merge that adds a changelog fragment
+   without changing the generated pull request body. Finalize then runs and
+   deletes those fragments on the release branch. If a run still finds the
+   release branch behind that `master` commit, it leaves the PR as it is.
+   `git merge-base` exit 1 is that stale-branch notice. Any other non-zero
+   status fails the job. Fragments and the pending date are stamped on the next
+   refresh that moves the release branch onto that master commit. An older run
+   whose commit is no longer the tip of `master` stops before it copies notes
+   or pushes. The run for the newer `master` commit prepares them. Copying
+   notes skips `changelog/unreleased/README.md` and `.gitkeep`. Leave every
+   fragment on `master` until the release PR merges. The finalized release PR
+   consumes every fragment from current `master`, and the merged tree should
+   contain none.
 3. Mark the release PR ready, review checks and merge when ready to publish.
    Keep Release Please's branch, title/body structure and autorelease labels.
 4. The workflow creates an unpublished GitHub draft, checks out the exact
@@ -201,11 +225,18 @@ timezone default to this Release Please layout; `tools/release-metadata.json`
 sets `America/Los_Angeles`. The release workflow calls
 `tools/release_metadata.py --notes-from` and does not pass a day, so the
 timezone in that config file is the one that is used. `--date` overrides the
-day. `--now` supplies a timezone-aware instant when `--date` is omitted. A
+day and must be a real `YYYY-MM-DD` (`2026-W01-1` and `20261207` are rejected).
+`--now` supplies a timezone-aware instant when `--date` is omitted. A
 local retry without `--notes-from` copies a prepared `YYYY-MM-DD` into
 `info.json` and does not pick a new day. When that section has no copyable
 day, the retry removes a stale `info.json` date and leaves the changelog text
-as written. This repository does not publish to the Mod Portal.
+as written. It does not fold fragments into that published section. Before
+`changelog.txt` or `info.json` is replaced, and before fragments are deleted,
+finalize checks the generated changelog with the package line and duplicate
+rules. A stable package rejects a newest section with no `Date:` line or an
+impossible `YYYY-MM-DD`. Legacy Factorio date text, such as `29.11.2026` or
+`06. 12. 2026`, still passes when `info.json` has no date. This repository
+does not publish to the Mod Portal.
 
 The `tools/package.py` / `tools/validate_package.py` commands
 build development ZIPs without requiring a merged release manifest. Those ZIPs
@@ -224,12 +255,14 @@ omit `changelog/unreleased/` and use the committed `changelog.txt`.
   categories and four-space bullet entries. Existing historical text is
   preserved, including `D.M.YYYY` dates on already released sections. Release
   preparation checks the current section and version. Stable packaging requires
-  `info.json`'s `date` to match a real `YYYY-MM-DD` on the newest section only.
-  A blank `Date:` line is treated as missing. Another Factorio date, such as
-  `29.11.2026`, can stay on that newest section and does not require
-  `info.json` to gain a date. Older sections are not required to have a
-  `YYYY-MM-DD` date and are not backfilled. It does not claim to lint every
-  historical entry.
+  a `Date:` line on the newest section. A real `YYYY-MM-DD` there must be a
+  calendar day and must match `info.json`. An impossible value such as
+  `2026-02-30` is rejected. A blank `Date:` line is treated as missing and is
+  also rejected. Another Factorio date, such as `29.11.2026` or `06. 12. 2026`,
+  can stay on that newest section and does not require `info.json` to gain a
+  date. It must not be paired with an `info.json` date. Older sections are not
+  required to have a `YYYY-MM-DD` date and are not backfilled. It does not
+  claim to lint every historical entry.
 - [Release Please bootstrap and manifest configuration](https://github.com/googleapis/release-please/blob/main/docs/manifest-releaser.md)
   and [configuration schema](https://github.com/googleapis/release-please/blob/main/schemas/config.json):
   initial version, bootstrap boundary, draft PR/release settings and JSON updates.
