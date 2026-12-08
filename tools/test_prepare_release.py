@@ -1872,6 +1872,42 @@ class ReleaseDateStamp(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Release tag 0.1.1 already exists'):
             finalize(nested, '2031-04-05')
 
+    def test_release_tag_inherits_top_level_component(self):
+        config = {
+            'include-component-in-tag': True,
+            'component': 'railways',
+            'packages': {'mod': {'release-type': 'simple'}},
+        }
+        (self.root / '.github' / 'release-please-config.json').write_text(json.dumps(config) + '\n')
+        nested = self.root / 'mod'
+        nested.mkdir()
+        self._git_commit()
+        from release_metadata import _release_tag_name
+        self.assertEqual(_release_tag_name(nested, '0.1.1'), 'railways-v0.1.1')
+
+    def test_finalize_honors_inherited_component_tag(self):
+        config = {
+            'include-component-in-tag': True,
+            'component': 'railways',
+            'packages': {'mod': {'release-type': 'simple'}},
+        }
+        (self.root / '.github' / 'release-please-config.json').write_text(json.dumps(config) + '\n')
+        self.write_release('0.1.1', info_date='2026-11-04')
+        nested = self.root / 'mod'
+        nested.mkdir()
+        text = (SEPARATOR + 'Version: 0.1.1\nDate: 2026-11-04\n  Info:\n'
+                '    - Pending.\n' + self.history)
+        (nested / 'info.json').write_text((self.root / 'info.json').read_text())
+        (nested / 'changelog.txt').write_text(text)
+        nested_github = nested / '.github'
+        nested_github.mkdir()
+        for name in ('version.txt', '.release-please-manifest.json'):
+            shutil.copy2(self.root / '.github' / name, nested_github / name)
+        self._git_commit()
+        subprocess.run(['git', 'tag', 'railways-v0.1.1'], cwd=self.root, check=True)
+        with self.assertRaisesRegex(ValueError, 'Release tag railways-v0.1.1 already exists'):
+            finalize(nested, '2031-04-05')
+
 
 class FragmentGrammarTests(unittest.TestCase):
     def test_trailing_empty_category_is_rejected(self):

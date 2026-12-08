@@ -764,6 +764,26 @@ def _tag_version_label(version, include_v):
     return f'v{version}' if include_v else version
 
 
+def _merged_release_please_setting(package, config, key):
+    """One package field merged with the top-level config like mergeReleaserConfig."""
+    if isinstance(package, dict) and key in package:
+        value = package[key]
+        if value is not None:
+            return value
+    return config.get(key)
+
+
+def _release_please_component(config, package):
+    """Component prefix for tags, matching Release Please strategy resolution."""
+    component = _merged_release_please_setting(package, config, 'component')
+    if isinstance(component, str) and component.strip() and not re.search(r'\s', component):
+        return component.strip()
+    package_name = _merged_release_please_setting(package, config, 'package-name')
+    if isinstance(package_name, str) and package_name.strip() and not re.search(r'\s', package_name):
+        return package_name.strip()
+    return None
+
+
 def _release_tag_name(root, version):
     """Tag for `version` from release-please config.
 
@@ -801,22 +821,22 @@ def _release_tag_name(root, version):
         include = package.get('include-component-in-tag')
     if include is None:
         include = config.get('include-component-in-tag')
-    component = package.get('component') if isinstance(package, dict) else None
+    component = _release_please_component(config, package)
     if include is False:
         return tag
     if include is not True:
-        if include is None and isinstance(component, str) and component.strip():
+        if include is None and component:
             include = True
         else:
             return tag
-    if not isinstance(component, str) or not component.strip() or re.search(r'\s', component):
+    if not component:
         return tag
     tag_separator = config.get('tag-separator', '-')
     if isinstance(package, dict):
         package_separator = package.get('tag-separator')
         if package_separator is not None:
             tag_separator = package_separator
-    return f'{component.strip()}{tag_separator}{version_label}'
+    return f'{component}{tag_separator}{version_label}'
 
 
 def _git(root, *args, timeout=None):
