@@ -1166,17 +1166,21 @@ class ReleaseDateStamp(unittest.TestCase):
     def test_stamping_the_committed_changelog_changes_only_the_pending_date(self):
         import re
         from release_metadata import _section_slice, stamp_current_section
+        # The newest section's version and date are whatever is committed.
+        # Published history stays in the untouched suffix. Do not pin either.
         original = (Path(__file__).resolve().parents[1] / 'changelog.txt').read_text()
         head, older = _section_slice(original)
-        self.assertIn('Date: 29.11.2026\n', head)
-        self.assertIn('Date: 4.11.2026\n', older)
         day = '2031-02-03'
         stamped = stamp_current_section(original, None, day)
         self.assertTrue(stamped.endswith(older))
-        pending = stamped[:-len(older)]
-        self.assertNotIn('29.11.2026', pending)
-        self.assertIn('Date: 2031-02-03\n', pending)
-        self.assertIn('Date: 4.11.2026\n', older)
+        pending = stamped[:-len(older)] if older else stamped
+        match = re.search(r'(?m)^Date:[^\r\n]*', head)
+        self.assertIsNotNone(match)
+        self.assertNotEqual(match.group(0), f'Date: {day}')
+        self.assertEqual(pending, head[:match.start()] + f'Date: {day}' + head[match.end():])
+        version = re.search(r'(?m)^Version:[^\r\n]*', head)
+        self.assertIsNotNone(version)
+        self.assertIn(version.group(0), pending)
         self.assertEqual(original, (Path(__file__).resolve().parents[1] / 'changelog.txt').read_text())
 
     def test_shared_continuation_is_rejected_before_notes_are_removed(self):
