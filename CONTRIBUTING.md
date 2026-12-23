@@ -1,5 +1,7 @@
 # Contributing
 
+Packaging and release tests require Python 3 and the [pinned Bun release](docs/releases.md).
+
 Use a topic branch and a focused pull request against `master`. Do not bump
 `info.json`, publish a release, or change gameplay as part of unrelated tooling
 work.
